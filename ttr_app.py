@@ -1,6 +1,6 @@
 
 import streamlit as st
-from modules import m1_tarifario, m2_ingesta_ats, m3_matcheo_ttr, m4_be_tmp
+import m1_tarifario, m2_ingesta_ats, m3_matcheo_ttr, m4_be_tmp
 
 st.set_page_config(
     page_title="Sistema TTR & Compensaciones",
