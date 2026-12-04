@@ -23,7 +23,7 @@ def render():
 
     archivos_ok = all([f_dggi, f_tarifas, f_ttr_reso, f_nom_gt, f_nom_ts])
 
-if st.button("📥 Cargar Bases y Ejecutar Auditoría ATS", type="primary", disabled=not archivos_ok, use_container_width=True):
+    if st.button("📥 Cargar Bases y Ejecutar Auditoría ATS", type="primary", disabled=not archivos_ok, use_container_width=True):
         try:
             with st.spinner("Leyendo hojas de Excel en memoria..."):
                 st.session_state["df_dggi_dom"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario_Dominio", engine="openpyxl")
