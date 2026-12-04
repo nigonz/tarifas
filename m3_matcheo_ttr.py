@@ -157,7 +157,7 @@ def _ejecutar_matcheo_ttr(df_dggi_dom, nom_ts, nom_gt, ttr_reso, ttr_sgii, dicc_
     _df2_["seccionada_correcta_2"] = np.select([(_df2_["1-4KMEN2"] == 1) & (_df2_["Filtro1-4KMEN"] != 4) & (_df2_[f"{i}SEAN"] == 1) for i in range(1, 6)], [1,2,3,4,5], default=0)
     _df2_["seccionada_correcta_4"] = np.select([(_df2_["1-4KMESN2"] == 1) & (_df2_["Filtro1-4KMESN"] != 4) & (_df2_[f"{i}SEASN"] == 1) for i in range(1, 6)], [1,2,3,4,5], default=0)
 
-Python
+
     _df2_["sec_c"]  = ((_df2_[["1SCN","2SCN","3SCN","4SCN","5SCN","1SCSN","2SCSN","3SCSN","4SCSN","5SCSN","1-4KMCN","1-4KMCSN","1SCNLP","2SCNLP","3SCNLP","4SCNLP","5SCNLP","1SCSNLP","2SCSNLP","3SCSNLP","4SCSNLP","5SCSNLP"]].sum(axis=1) > 0)).astype(int)
     _df2_["sec_e"]  = ((_df2_[["1SEN","2SEN","3SEN","4SEN","5SEN","1SESN","2SESN","3SESN","4SESN","5SESN","1-4KMEN","1-4KMESN","1SENLP","2SENLP","3SENLP","4SENLP","5SENLP","1SESNLP","2SESNLP","3SESNLP","4SESNLP","5SESNLP"]].sum(axis=1) > 0)).astype(int)
     _df2_["sec_ea"] = ((_df2_[["1SEAN","2SEAN","3SEAN","4SEAN","5SEAN","1SEASN","2SEASN","3SEASN","4SEASN","5SEASN","1-4KMEAN","1-4KMEASN"]].sum(axis=1) > 0)).astype(int)
