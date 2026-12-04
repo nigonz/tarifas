@@ -98,4 +98,13 @@ def _ejecutar_matcheo_ttr(df_dggi_dom, nom_ts, nom_gt, ttr_reso, ttr_sgii, dicc_
 
     # 4. KP JN (N y SN)
     for cod, tipo in [("CN", "C"), ("EN", "E"), ("EAN", "EA")]:
-        for sec in range(
+        for sec in range(5, 10):
+            k = f"{sec}KP{cod}"
+            li, ls = d_jn[k]
+            nuevas_cols[k] = np.where((t >= li - 0.5) & (t < ls - 0.5) & (p == 0) & (sn != 1) & (ts2 == tipo), sec, 0)
+
+    for cod, tipo in [("CSN", "C"), ("ESN", "E"), ("EASN", "EA")]:
+        for sec in range(5, 10):
+            k = f"{sec}KP{cod}"
+            li, ls = d_jn[k]
+            nuevas_cols[k] = np.where((t >= li - 0.5) & (t < ls - 0.5) & (p == 0) & (sn == 1) & (ts2 == tipo), sec, 0)
