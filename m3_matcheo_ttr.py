@@ -316,6 +316,10 @@ def _ejecutar_matcheo_ttr(df_dggi_dom, nom_ts, nom_gt, ttr_reso, ttr_sgii, dicc_
     return _df2_, df_web[orden_web]
 
 
+fmt_int = lambda x: f"{x:,.0f}".replace(",", ".")
+fmt_ars = lambda x: f"$ {x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 def render():
     st.subheader("3. Rama A: Clasificación Tarifaria, Cruce Reso 80 y Planilla Web")
 
@@ -345,13 +349,103 @@ def render():
         no_match_sgi = df_m[(~df_m["MATCH_TTR"]) & (df_m["GRUPO_TARIFARIO"] != "SGII")]
         no_match_sgii = df_m[(df_m["GRUPO_TARIFARIO"] == "SGII") & (~df_m["MATCH_SGII"])]
 
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Total Usos TTR Procesados", f"{df_m['USOS'].sum():,.0f}".replace(",", "."))
-        c2.metric("Usos SGI/SGIKM sin Match", f"{no_match_sgi['USOS'].sum():,.0f}".replace(",", "."))
-        c3.metric("Usos SGII sin Match", f"{no_match_sgii['USOS'].sum():,.0f}".replace(",", "."))
+        tot_usos = df_m["USOS"].sum()
+        tot_rec = df_m["Recaudacion_TRSUBE"].sum()
+        tot_lineas = df_m["ID_LINEA"].nunique()
+        tot_ramales = df_m["RAMAL"].nunique()
+        tot_dominios = df_m["DOMINIO"].dropna().nunique()
+
+        # --- 1. KPIs GLOBALES ---
+        st.divider()
+        k1, k2, k3, k4, k5 = st.columns(5)
+        k1.metric("Total Usos TTR", fmt_int(tot_usos))
+        k2.metric("Recaudación TTR", fmt_ars(tot_rec))
+        k3.metric("Líneas Únicas", fmt_int(tot_lineas))
+        k4.metric("Ramales Únicos", fmt_int(tot_ramales))
+        k5.metric("Dominios Únicos", fmt_int(tot_dominios))
+
+        # --- 2. RESUMEN POR GRUPO TARIFARIO (GT) + TOTAL ---
+        st.markdown("#### 📊 Resumen por Grupo Tarifario (SGI / SGII / SGIKM)")
+        df_m["_usos_sin_match"] = np.where(
+            ((df_m["GRUPO_TARIFARIO"] != "SGII") & (~df_m["MATCH_TTR"]))
+            | ((df_m["GRUPO_TARIFARIO"] == "SGII") & (~df_m["MATCH_SGII"])),
+            df_m["USOS"],
+            0,
+        )
+
+        res_gt = (
+            df_m.groupby("GRUPO_TARIFARIO", as_index=False)
+            .agg(
+                Usos=("USOS", "sum"),
+                Lineas=("ID_LINEA", "nunique"),
+                Ramales=("RAMAL", "nunique"),
+                Dominios=("DOMINIO", "nunique"),
+                Recaudacion_TTR=("Recaudacion_TRSUBE", "sum"),
+                Usos_Sin_Match=("_usos_sin_match", "sum"),
+            )
+            .sort_values("Usos", ascending=False)
+        )
+        res_gt["Part_%"] = np.where(tot_usos > 0, (res_gt["Usos"] / tot_usos * 100).round(2), 0.0)
+        res_gt["Tarifa_Media_TTR"] = np.where(res_gt["Usos"] > 0, (res_gt["Recaudacion_TTR"] / res_gt["Usos"]).round(2), 0.0)
+
+        fila_total = pd.DataFrame([{
+            "GRUPO_TARIFARIO": "TOTAL GENERAL",
+            "Usos": tot_usos,
+            "Part_%": 100.0,
+            "Lineas": tot_lineas,
+            "Ramales": tot_ramales,
+            "Dominios": tot_dominios,
+            "Recaudacion_TTR": tot_rec,
+            "Tarifa_Media_TTR": round(tot_rec / tot_usos, 2) if tot_usos > 0 else 0.0,
+            "Usos_Sin_Match": res_gt["Usos_Sin_Match"].sum(),
+        }])
+
+        res_gt = pd.concat([res_gt, fila_total], ignore_index=True)
+        res_gt_fmt = pd.DataFrame({
+            "Grupo Tarifario": res_gt["GRUPO_TARIFARIO"],
+            "Usos": res_gt["Usos"].map(fmt_int),
+            "% Usos": res_gt["Part_%"].map(lambda x: f"{x:.2f}%"),
+            "Líneas": res_gt["Lineas"].map(fmt_int),
+            "Ramales": res_gt["Ramales"].map(fmt_int),
+            "Dominios Únicos": res_gt["Dominios"].map(fmt_int),
+            "Recaudación TTR": res_gt["Recaudacion_TTR"].map(fmt_ars),
+            "TTR Media": res_gt["Tarifa_Media_TTR"].map(fmt_ars),
+            "Usos s/ Match": res_gt["Usos_Sin_Match"].map(fmt_int),
+        })
+        st.dataframe(res_gt_fmt, use_container_width=True, hide_index=True)
+
+        # --- 3. CONTROLES EXTRA DE AUDITORÍA ---
+        st.markdown("#### 🛡️ Controles de Auditoría TTR & Planilla Web")
+        c1, c2, c3, c4 = st.columns(4)
+
+        usos_sn = df_m.loc[df_m["sin_nominalizar"] == 1, "USOS"].sum()
+        usos_tv = df_m.loc[df_m["FILTRO_1"] == 1, "USOS"].sum()
+        nulos_cuit = df_w["CUIT"].isna().sum()
+        ener_desconocida = (~pd.to_numeric(df_m["ENERGIA"], errors="coerce").isin([1, 2, 3])).sum()
+
+        c1.metric("Sin Nominalizar (C627)", fmt_int(usos_sn), delta=f"{(usos_sn / tot_usos * 100):.2f}% del total" if tot_usos else None, delta_color="off")
+        c2.metric("Usos Tarifa Vieja", fmt_int(usos_tv))
+        c3.metric("Filas Web s/ CUIT (Nom v2)", fmt_int(nulos_cuit), delta="OK" if nulos_cuit == 0 else "Revisar ID_LINEA", delta_color="normal" if nulos_cuit == 0 else "inverse")
+        c4.metric("Filas Energía Reasignada a GO", fmt_int(ener_desconocida))
+
+        with st.expander("⚡ Apertura por Tipo de Energía (1=GNC | 2=Eléctrico | 3=Gasoil)"):
+            mapa_ener = {"1": "1 - GNC", "2": "2 - Eléctrico", "3": "3 - Gasoil (GO)"}
+            res_ener = (
+                df_m.assign(Energia_Desc=df_m["ENERGIA_COD"].map(mapa_ener).fillna(df_m["ENERGIA_COD"]))
+                .groupby("Energia_Desc", as_index=False)
+                .agg(
+                    Dominios=("DOMINIO", "nunique"),
+                    Usos=("USOS", "sum"),
+                    Recaudacion_TTR=("Recaudacion_TRSUBE", "sum"),
+                )
+            )
+            res_ener["Dominios"] = res_ener["Dominios"].map(fmt_int)
+            res_ener["Usos"] = res_ener["Usos"].map(fmt_int)
+            res_ener["Recaudacion_TTR"] = res_ener["Recaudacion_TTR"].map(fmt_ars)
+            st.dataframe(res_ener, use_container_width=True, hide_index=True)
 
         if len(no_match_sgi) > 0:
-            with st.expander("🔍 Ver detalle SGI / SGIKM sin match en Nomenclador"):
+            with st.expander(f"🔍 Ver detalle SGI / SGIKM sin match en Nomenclador ({fmt_int(no_match_sgi['USOS'].sum())} usos)"):
                 st.dataframe(
                     no_match_sgi.groupby(["GRUPO_TARIFARIO", "norm_por_Tarifa", "compilado_ts", "final_seccion", "ENERGIA_COD"])["USOS"]
                     .sum().sort_values(ascending=False).reset_index(),
@@ -359,13 +453,16 @@ def render():
                 )
 
         if len(no_match_sgii) > 0:
-            with st.expander("🔍 Ver detalle SGII sin match por línea"):
+            with st.expander(f"🔍 Ver detalle SGII sin match por línea ({fmt_int(no_match_sgii['USOS'].sum())} usos)"):
                 st.dataframe(
                     no_match_sgii.groupby(["ID_LINEA", "LINEA_SILAS_DNGFF", "CONCAT_MACHEO3"])["USOS"]
                     .sum().sort_values(ascending=False).reset_index(),
                     use_container_width=True,
                 )
 
+        df_m.drop(columns=["_usos_sin_match"], inplace=True, errors="ignore")
+
+        # --- 4. DESCARGAS ---
         st.divider()
         d1, d2 = st.columns(2)
         with d1:
