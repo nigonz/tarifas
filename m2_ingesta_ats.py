@@ -23,17 +23,29 @@ def render():
 
     archivos_ok = all([f_dggi, f_tarifas, f_ttr_reso, f_nom_gt, f_nom_ts])
 
-    if st.button("📥 Cargar Bases y Ejecutar Auditoría ATS", type="primary", disabled=not archivos_ok, use_container_width=True):
-        with st.spinner("Leyendo hojas de Excel en memoria..."):
-            st.session_state["df_dggi_dom"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario_Dominio", engine="openpyxl")
-            st.session_state["df_dggi_tar"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario", engine="openpyxl")
-            st.session_state["tarifas_ns"] = pd.read_excel(f_tarifas, sheet_name="Base01", engine="openpyxl")
-            st.session_state["ttr_reso"] = pd.read_excel(f_ttr_reso, sheet_name="TTR", engine="openpyxl")
-            st.session_state["ttr_sgii"] = pd.read_excel(f_ttr_reso, sheet_name="SGII", engine="openpyxl")
-            st.session_state["nom_gt"] = pd.read_excel(f_nom_gt, engine="openpyxl")
-            st.session_state["nom_ts"] = pd.read_excel(f_nom_ts, engine="openpyxl")
-            st.session_state["bases_cargadas"] = True
+if st.button("📥 Cargar Bases y Ejecutar Auditoría ATS", type="primary", disabled=not archivos_ok, use_container_width=True):
+        try:
+            with st.spinner("Leyendo hojas de Excel en memoria..."):
+                st.session_state["df_dggi_dom"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario_Dominio", engine="openpyxl")
+                st.session_state["df_dggi_tar"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario", engine="openpyxl")
 
+                # Detección flexible de Base00 / Base01 / primera hoja en Tarifas NNSS
+                xls_tar = pd.ExcelFile(f_tarifas, engine="openpyxl")
+                hoja_tar = next(
+                    (s for s in xls_tar.sheet_names if s.strip().lower().replace(" ", "") in ["base00", "base01", "tarifas"]),
+                    xls_tar.sheet_names[0],
+                )
+                st.session_state["tarifas_ns"] = pd.read_excel(xls_tar, sheet_name=hoja_tar)
+
+                st.session_state["ttr_reso"] = pd.read_excel(f_ttr_reso, sheet_name="TTR", engine="openpyxl")
+                st.session_state["ttr_sgii"] = pd.read_excel(f_ttr_reso, sheet_name="SGII", engine="openpyxl")
+                st.session_state["nom_gt"] = pd.read_excel(f_nom_gt, engine="openpyxl")
+                st.session_state["nom_ts"] = pd.read_excel(f_nom_ts, engine="openpyxl")
+                st.session_state["bases_cargadas"] = True
+                st.success(f"✅ Bases cargadas correctamente (hoja de tarifas leída: '{hoja_tar}').")
+        except Exception as e:
+            st.error(f"❌ Error al leer los archivos: {e}")
+            
     if st.session_state["bases_cargadas"]:
         df_dom = st.session_state["df_dggi_dom"]
         df_tar = st.session_state["df_dggi_tar"]
