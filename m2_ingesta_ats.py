@@ -428,7 +428,7 @@ def render():
     if "Crudo NNSS" in modo:
         c1, c2 = st.columns(2)
         with c1:
-            f_dggi_raw = st.file_uploader("1. Crudo DGGI NNSS (Dggi_tarifa_ITG_DMK_New_*.csv / .xlsx)", type=["csv", "xlsx"], key="up_raw")
+            f_dggi_raw = st.file_uploader("1. Crudo DGGI NNSS (Dggi_tarifa_ITG_DMK_New_*.csv / .xlsx)", type=["csv", "xlsx","zip"], key="up_raw")
             f_nom_univ = st.file_uploader("2. Nomenclador Interior/AMBA (07. Nomenclador_Interior_AMBA.xlsx)", type=["xlsx"], key="up_univ")
             f_parque = st.file_uploader("3. Parque Móvil - Energías (09. PARQUE MOVIL - ENERGIAS.xlsx)", type=["xlsx"], key="up_pm")
         with c2:
