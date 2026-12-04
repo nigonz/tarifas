@@ -252,9 +252,9 @@ def render():
             }),
             hide_index=True, use_container_width=True, key="ed_jn",
         )
-        km_jn = st.number_input("1-4KMCN (Mínimo KM) JN", value=977.284, format="%.3f", key="km_jn")
-        term_jn = st.number_input("Terminal KP JN", value=247.120, format="%.3f", key="term_jn")
-        bkm_jn = st.number_input("Valor por KM KP JN", value=37.740, format="%.3f", key="bkm_jn")
+        term_pba = st.number_input("Terminal KP PBA ($)", value=441.67, format="%.2f", key="term_pba")
+        bkm_pba = st.number_input("Base Pasajero / km PBA ($)", value=67.47, format="%.2f", key="bkm_pba")
+        km_pba = st.number_input("Boleto Min (1-4KMCN) PBA ($)", value=1532.03, format="%.2f", key="km_pba")
 
     with col_pba:
         st.markdown("#### 🏛️ Provincia de Buenos Aires (PBA)")
