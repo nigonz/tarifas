@@ -1,7 +1,4 @@
 streamlit>=1.35.0
-polars
-pyarrow
-pandas
-numpy
-openpyxl
-xlsxwriter
+pandas>=2.1.0
+numpy>=1.26.0
+openpyxl>=3.1.2
