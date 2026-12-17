@@ -41,7 +41,7 @@ PUENTE_HISTORICO = [
 
 
 def _generar_planilla_control_kp(kp_term, kp_km, dec):
-    """Genera la tabla de control de kilométricas (Secciones 5 a 9) idéntica al Excel."""
+    """Genera la tabla de control de kilométricas (Secciones 5 a 9) con encabezados claros."""
     filas = []
     for sec, k_inf, k_i1, k_i2, k_sup in INTERVALOS_CTRL_KP:
         n_min = round(kp_term + k_inf * kp_km, dec)
@@ -59,23 +59,23 @@ def _generar_planilla_control_kp(kp_term, kp_km, dec):
         sn_var = f"{(sn_dif / sn_min * 100):.0f}%" if sn_min > 0 else "0%"
 
         filas.append({
-            "SECCION": sec,
-            "KM_INF": k_inf,
-            "KM_INT_01": k_i1,
-            "KM_INT_02": k_i2,
-            "KM_SUP": k_sup,
-            "NOM_MIN": n_min,
-            "NOM_INT_01": n_i1,
-            "NOM_INT_02": n_i2,
-            "NOM_MAX": n_max,
-            "NOM_DIF": n_dif,
-            "NOM_VAR": n_var,
-            "SN_MIN": sn_min,
-            "SN_INT_01": sn_i1,
-            "SN_INT_02": sn_i2,
-            "SN_MAX": sn_max,
-            "SN_DIF": sn_dif,
-            "SN_VAR": sn_var,
+            "Sección": sec,
+            "Km Mín": k_inf,
+            "Km Int 1": k_i1,
+            "Km Int 2": k_i2,
+            "Km Máx": k_sup,
+            "Nom Mín ($)": n_min,
+            "Nom Int 1 ($)": n_i1,
+            "Nom Int 2 ($)": n_i2,
+            "Nom Máx ($)": n_max,
+            "Nom Dif ($)": n_dif,
+            "Nom Var (%)": n_var,
+            "S/Nom Mín ($)": sn_min,
+            "S/Nom Int 1 ($)": sn_i1,
+            "S/Nom Int 2 ($)": sn_i2,
+            "S/Nom Máx ($)": sn_max,
+            "S/Nom Dif ($)": sn_dif,
+            "S/Nom Var (%)": sn_var,
         })
     return pd.DataFrame(filas)
 
