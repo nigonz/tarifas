@@ -354,6 +354,19 @@ def render():
                 )
                 st.session_state["df_ttr_procesado"] = df_macheo
                 st.session_state["df_web_procesado"] = df_web
+                COLS_UTILES_M3 = [
+                "LINEA_SILAS_DNGFF", "ID_LINEA", "RAMAL", "PROVINCIA",
+                "MUNICIPIO", "GRUPO_TARIFARIO", "DOMINIO", "ENERGIA",
+                "ENERGIA_TXT", "CONTRATO", "TARIFA", "DEBITADO", "USOS",
+                "LaPlata", "TipoServicio", "compilado_ts", "compilado_tt",
+                "compilado_seccion", "final_seccion", "SubSeccion",
+                "sin_nominalizar", "PASES", "FILTRO_1", "norm_por_Tarifa",
+                "Año", "Resolucion", "TARIFA BASE ITG TRSUBE_FINAL",
+                "TARIFA BASE ITG TRSUBE_FINAL_NL", "Recaudacion_TRSUBE",
+                "Recaudacion_TRSUBE_NL",
+            ]
+            cols_existentes = [c for c in COLS_UTILES_M3 if c in df_macheo.columns]
+            st.session_state["df_ttr_depurado"] = df_macheo[cols_existentes].copy()
         except Exception as e:
             st.error(f"❌ Error en el matcheo TTR: {e}")
 
