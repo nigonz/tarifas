@@ -13,6 +13,11 @@ fmt_int = lambda x: f"{x:,.0f}".replace(",", ".")
 fmt_ars = lambda x: f"$ {x:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+@st.cache_data(show_spinner="Leyendo planilla de resoluciones...")
+def _leer_excel_cacheado(file_bytes: bytes, sheet_name: str) -> pd.DataFrame:
+    return pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name, engine="openpyxl")
+
+
 def _ejecutar_matcheo_ttr(df_dggi_dom, nom_ts, nom_gt, ttr_reso, ttr_sgii, dicc_ttr, cfg):
     cols_ttr = [
         "LINEA_SILAS_DNGFF", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO",
@@ -155,8 +160,7 @@ def _ejecutar_matcheo_ttr(df_dggi_dom, nom_ts, nom_gt, ttr_reso, ttr_sgii, dicc_
     _df2_["seccionada_correcta_1"] = np.select([(_df2_["1-4KMCN2"] == 1) & (_df2_["Filtro1-4KMCN"] != 4) & ((_df2_[f"{i}SEN"] == 1) | (_df2_[f"{i}SENLP"] == 1)) for i in range(1, 6)], [1,2,3,4,5], default=0)
     _df2_["seccionada_correcta_3"] = np.select([(_df2_["1-4KMCSN2"] == 1) & (_df2_["Filtro1-4KMCSN"] != 4) & ((_df2_[f"{i}SESN"] == 1) | (_df2_[f"{i}SESNLP"] == 1)) for i in range(1, 6)], [1,2,3,4,5], default=0)
     _df2_["seccionada_correcta_2"] = np.select([(_df2_["1-4KMEN2"] == 1) & (_df2_["Filtro1-4KMEN"] != 4) & (_df2_[f"{i}SEAN"] == 1) for i in range(1, 6)], [1,2,3,4,5], default=0)
-    _df2_["seccionada_correcta_4"] = np.select([(_df2_["1-4KMESN2"] == 1) & (_df2_["Filtro1-4KMESN"] != 4) & (_df2_[f"{i}SEASN"] == 1) for i in range(1, 6)], [1,2,3,4,5], default=0)
-
+    _df2_["seccionada_correcta_4"] = np.select([(_df2_["1-4KMESN2"] == 1) & (_df2_["Filtro1-4KMESN"] != 4) & ((_df2_[f"{i}SEASN"] == 1)) for i in range(1, 6)], [1,2,3,4,5], default=0)
 
     _df2_["sec_c"]  = ((_df2_[["1SCN","2SCN","3SCN","4SCN","5SCN","1SCSN","2SCSN","3SCSN","4SCSN","5SCSN","1-4KMCN","1-4KMCSN","1SCNLP","2SCNLP","3SCNLP","4SCNLP","5SCNLP","1SCSNLP","2SCSNLP","3SCSNLP","4SCSNLP","5SCSNLP"]].sum(axis=1) > 0)).astype(int)
     _df2_["sec_e"]  = ((_df2_[["1SEN","2SEN","3SEN","4SEN","5SEN","1SESN","2SESN","3SESN","4SESN","5SESN","1-4KMEN","1-4KMESN","1SENLP","2SENLP","3SENLP","4SENLP","5SENLP","1SESNLP","2SESNLP","3SESNLP","4SESNLP","5SESNLP"]].sum(axis=1) > 0)).astype(int)
@@ -330,12 +334,13 @@ def render():
         key="up_ttr_reso_m3",
     )
     if f_ttr_reso is not None:
-        st.session_state["ttr_reso"] = pd.read_excel(f_ttr_reso, sheet_name="TTR", engine="openpyxl")
-        st.session_state["ttr_sgii"] = pd.read_excel(f_ttr_reso, sheet_name="SGII", engine="openpyxl")
+        raw_bytes = f_ttr_reso.getvalue()
+        st.session_state["ttr_reso"] = _leer_excel_cacheado(raw_bytes, sheet_name="TTR")
+        st.session_state["ttr_sgii"] = _leer_excel_cacheado(raw_bytes, sheet_name="SGII")
 
     tiene_reso = (st.session_state.get("ttr_reso") is not None) and (st.session_state.get("ttr_sgii") is not None)
 
-    if st.button("⚙️ Ejecutar Matcheo TTR y Generar Planilla Web", type="primary", disabled=not tiene_reso, use_container_width=True):
+    if st.button("⚙️ Ejecutar Matcheo TTR y Generar Planilla Web", type="primary", disabled=not tiene_reso, width="stretch"):
         try:
             with st.spinner("Ejecutando clasificación vectorizada y cruce con Nomenclador Reso 80..."):
                 df_macheo, df_web = _ejecutar_matcheo_ttr(
@@ -421,7 +426,7 @@ def render():
             "TTR Media": res_gt["Tarifa_Media_TTR"].map(fmt_ars),
             "Usos s/ Match": res_gt["Usos_Sin_Match"].map(fmt_int),
         })
-        st.dataframe(res_gt_fmt, use_container_width=True, hide_index=True)
+        st.dataframe(res_gt_fmt, width="stretch", hide_index=True)
 
         st.markdown("#### 🛡️ Controles de Auditoría TTR & Planilla Web")
         c1, c2, c3, c4 = st.columns(4)
@@ -450,14 +455,14 @@ def render():
             res_ener["Dominios"] = res_ener["Dominios"].map(fmt_int)
             res_ener["Usos"] = res_ener["Usos"].map(fmt_int)
             res_ener["Recaudacion_TTR"] = res_ener["Recaudacion_TTR"].map(fmt_ars)
-            st.dataframe(res_ener, use_container_width=True, hide_index=True)
+            st.dataframe(res_ener, width="stretch", hide_index=True)
 
         if len(no_match_sgi) > 0:
             with st.expander(f"🔍 Ver detalle SGI / SGIKM sin match en Nomenclador ({fmt_int(no_match_sgi['USOS'].sum())} usos)"):
                 st.dataframe(
                     no_match_sgi.groupby(["GRUPO_TARIFARIO", "norm_por_Tarifa", "compilado_ts", "final_seccion", "ENERGIA_COD"])["USOS"]
                     .sum().sort_values(ascending=False).reset_index(),
-                    use_container_width=True,
+                    width="stretch",
                 )
 
         if len(no_match_sgii) > 0:
@@ -465,7 +470,7 @@ def render():
                 st.dataframe(
                     no_match_sgii.groupby(["ID_LINEA", "LINEA_SILAS_DNGFF", "CONCAT_MACHEO3"])["USOS"]
                     .sum().sort_values(ascending=False).reset_index(),
-                    use_container_width=True,
+                    width="stretch",
                 )
 
         df_m.drop(columns=["_usos_sin_match"], inplace=True, errors="ignore")
@@ -480,7 +485,7 @@ def render():
                 data=buf_web.getvalue(),
                 file_name=f"Usos Demanda {cfg['MES_ETIQUETA']}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
         with d2:
             buf_mac = io.BytesIO()
@@ -490,5 +495,5 @@ def render():
                 data=buf_mac.getvalue(),
                 file_name=f"macheo_ttr_{cfg['MES_ETIQUETA']}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
