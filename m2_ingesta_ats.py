@@ -1,3 +1,4 @@
+
 import gc
 import io
 import numpy as np
@@ -30,12 +31,12 @@ def _leer_hoja_flexible(archivo, nombres_preferidos, fallback_primera=False):
 def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cfg):
     iva = cfg["IVA"]
 
-   # 3. Carga de datos
+    # 3. Carga de datos optimizada
     nombre_raw = f_dggi_raw.name.lower()
     if nombre_raw.endswith(".csv"):
-        df = pd.read_csv(f_dggi_raw, encoding="ISO-8859-1", delimiter=";")
+        df = pd.read_csv(f_dggi_raw, encoding="ISO-8859-1", delimiter=";", low_memory=False)
     elif nombre_raw.endswith(".zip"):
-        df = pd.read_csv(f_dggi_raw, compression="zip", encoding="ISO-8859-1", delimiter=";")
+        df = pd.read_csv(f_dggi_raw, compression="zip", encoding="ISO-8859-1", delimiter=";", low_memory=False)
     else:
         df = pd.read_excel(f_dggi_raw, engine="openpyxl")
 
@@ -105,9 +106,11 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
 
     # 7. Enriquecimiento
     d = df.merge(nom_lineas, on="ID_LINEA", how="left", validate="m:1")
+    del df, nom_lineas
     d = d.merge(nom_ramal, on="RAMAL", how="left", validate="m:1")
+    del nom_ramal
     d = d.merge(pme, on="DOMINIO", how="left", validate="m:1")
-    del df, nom_lineas, nom_ramal, pme
+    del pme
     gc.collect()
 
     d["ES_BENEFICIARIA"] = np.where(d["GRUPO_TARIFARIO"].notna(), "SI", "NO")
@@ -144,7 +147,7 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         default="SIN BENEFICIO",
     )
 
-    # 9. Compensaciones y controles
+    # 9. Compensaciones y controles (sin duplicar columnas intermedias innecesarias)
     u = d["CANTIDAD_USOS"]
     d["COMP. ITG"] = d["TOTAL DESC POR INTEGRACION"]
     d["COMP. ITG s/IVA"] = d["COMP. ITG"] / iva
@@ -153,19 +156,15 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
     d["DESCUENTO_TOTAL s/IVA"] = d["DESCUENTO_TOTAL"] / iva
     d["COMP. TOTAL s/IVA"] = d["COMP. ITG s/IVA"] + d["COMP. ATS s/IVA"]
 
-    d["RECAUDACION_CALC"] = d["DEBITADO"] * u
-    d["DESC_TOTAL_CALC"] = (d["TARIFA"] - d["DEBITADO"]) * u
-    d["COMP_ITG_CALC"] = d["DESCUENTO X INTEGRACION"] * u
-    d["COMP_ATS_CALC"] = np.where(es_ats, (d["TARIFA"] - d["DEBITADO"] - d["DESCUENTO X INTEGRACION"]) * u, 0.0)
+    d["DIF_RECAUDACION"] = ((d["DEBITADO"] * u) - d["RECAUDACION"]).round(2)
+    d["DIF_DESC_TOTAL"] = (((d["TARIFA"] - d["DEBITADO"]) * u) - d["DESCUENTO_TOTAL"]).round(2)
+    d["DIF_ITG"] = ((d["DESCUENTO X INTEGRACION"] * u) - d["COMP. ITG"]).round(2)
+    d["DIF_ATS"] = (np.where(es_ats, (d["TARIFA"] - d["DEBITADO"] - d["DESCUENTO X INTEGRACION"]) * u, 0.0) - d["COMP. ATS"]).round(2)
 
-    d["DIF_RECAUDACION"] = (d["RECAUDACION_CALC"] - d["RECAUDACION"]).round(2)
-    d["DIF_DESC_TOTAL"] = (d["DESC_TOTAL_CALC"] - d["DESCUENTO_TOTAL"]).round(2)
-    d["DIF_ITG"] = (d["COMP_ITG_CALC"] - d["COMP. ITG"]).round(2)
-    d["DIF_ATS"] = (d["COMP_ATS_CALC"] - d["COMP. ATS"]).round(2)
-
-    # 10. Separación Beneficiarias / No Beneficiarias
-    df_final = d[d["ES_BENEFICIARIA"] == "SI"].copy()
-    df_no_benef = d[d["ES_BENEFICIARIA"] == "NO"].copy()
+    # Optimización de memoria: pasar columnas de baja cardinalidad a category antes de agrupar
+    for c in ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA", "ES_BENEFICIARIA", "MEDIOS_DE_PAGO", "ENERGIA_DESC"]:
+        if c in d.columns:
+            d[c] = d[c].astype("category")
 
     agg_std = dict(
         RECAUDACION=("RECAUDACION", "sum"),
@@ -178,11 +177,22 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         COMP_ATS_sIVA=("COMP. ATS s/IVA", "sum"),
     )
 
+    control_cobertura = d.groupby(["ES_BENEFICIARIA", "JURISDICCION", "AMBA"], dropna=False, observed=True).agg(
+        **agg_std, LINEAS=("ID_LINEA", "nunique")
+    ).reset_index()
+
+    # 10. Separación Beneficiarias / No Beneficiarias
+    mask_benef = d["ES_BENEFICIARIA"].eq("SI").to_numpy()
+    df_no_benef = d.loc[~mask_benef].copy()
+    df_final = d.loc[mask_benef].copy()
+    del d
+    gc.collect()
+
     resumen_compensacion = df_final.groupby(
-        ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA"], dropna=False
+        ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA"], dropna=False, observed=True
     ).agg(**agg_std).reset_index()
 
-    resumen_unicos = df_final.groupby(["PROVINCIA", "GRUPO_TARIFARIO", "AMBA"], dropna=False).agg(
+    resumen_unicos = df_final.groupby(["PROVINCIA", "GRUPO_TARIFARIO", "AMBA"], dropna=False, observed=True).agg(
         LINEAS_SILAS_UNICAS=("LINEA_SILAS_DNGFF", "nunique"),
         ID_LINEAS_UNICAS=("ID_LINEA", "nunique"),
         RAMALES_UNICOS=("RAMAL", "nunique"),
@@ -192,10 +202,10 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
     ).reset_index()
 
     resumen_energia = df_final[df_final["EN_PARQUE_MOVIL"] == "SI"].groupby(
-        ["ID_LINEA", "LINEA_SILAS_DNGFF", "PROVINCIA", "AMBA", "ENERGIA_DESC"], dropna=False
+        ["ID_LINEA", "LINEA_SILAS_DNGFF", "PROVINCIA", "AMBA", "ENERGIA_DESC"], dropna=False, observed=True
     ).agg(**agg_std).reset_index()
 
-    resumen_contrato = df_final.groupby(["CONTRATO", "AMBA"], dropna=False).agg(
+    resumen_contrato = df_final.groupby(["CONTRATO", "AMBA"], dropna=False, observed=True).agg(
         RECAUDACION=("RECAUDACION", "sum"),
         USOS=("CANTIDAD_USOS", "sum"),
         DESCUENTO_TOTAL_sIVA=("DESCUENTO_TOTAL s/IVA", "sum"),
@@ -205,20 +215,13 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
     ).reset_index()
 
     resumen_medio_pago = df_final.groupby(
-        ["MEDIOS_DE_PAGO", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA"], dropna=False
+        ["MEDIOS_DE_PAGO", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA"], dropna=False, observed=True
     ).agg(**agg_std).reset_index()
-
-    control_cobertura = d.groupby(["ES_BENEFICIARIA", "JURISDICCION", "AMBA"], dropna=False).agg(
-        **agg_std, LINEAS=("ID_LINEA", "nunique")
-    ).reset_index()
-
-    del d
-    gc.collect()
 
     claves_tar = ["PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA",
                   "LINEA_SILAS_DNGFF", "ID_LINEA", "RAMAL", "CONTRATO", "TARIFA", "DEBITADO"]
 
-    resumen_tarifario = df_final.groupby(claves_tar, dropna=False).agg(
+    resumen_tarifario = df_final.groupby(claves_tar, dropna=False, observed=True).agg(
         USOS=("CANTIDAD_USOS", "sum"),
         RECAUDACION=("RECAUDACION", "sum"),
         **{"TOTAL DESC POR INTEGRACION": ("TOTAL DESC POR INTEGRACION", "sum")},
@@ -236,7 +239,7 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
     df_td["DOMINIO"] = np.where(es_gasoil, "NO", df_td["DOMINIO"])
     df_td["ENERGIA"] = df_td["TIPO_ENERGIA"]
 
-    resumen_tarifario_dominio = df_td.groupby(claves_tar + ["DOMINIO", "ENERGIA"], dropna=False).agg(
+    resumen_tarifario_dominio = df_td.groupby(claves_tar + ["DOMINIO", "ENERGIA"], dropna=False, observed=True).agg(
         USOS=("CANTIDAD_USOS", "sum"),
         RECAUDACION=("RECAUDACION", "sum"),
         **{"TOTAL DESC POR INTEGRACION": ("TOTAL DESC POR INTEGRACION", "sum")},
@@ -250,7 +253,7 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         return ", ".join(str(v) for v in sorted(s.dropna().unique()))
 
     no_benef_detalle = (
-        df_no_benef.groupby(["ID_LINEA", "ID_EMPRESA"], dropna=False)
+        df_no_benef.groupby(["ID_LINEA", "ID_EMPRESA"], dropna=False, observed=True)
         .agg(
             RAMALES=("RAMAL", _listar),
             CONTRATOS=("CONTRATO", _listar),
@@ -271,6 +274,7 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         base_621.groupby(
             ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "ID_EMPRESA", "RAZON_SOCIAL", "ID_LINEA", "RAMAL"],
             dropna=False,
+            observed=True,
         )
         .agg(
             **{"MONTO TOTAL COBRADO": ("RECAUDACION", "sum")},
@@ -415,6 +419,28 @@ def _ejecutar_cruce_621(resumen_621, f_nnss_621, iva):
     return {"Resumen_Jurisdiccion": resumen_jur, "Con_Diferencias": solo_dif, "Alerta_Ratio_ATS_JN": alerta_ratio, "Detalle_Completo": cruce}
 
 
+def _generar_excels_m2(hojas_madre, resumen_621, cruce_621):
+    """Genera los Excel de descarga una sola vez y devuelve sus bytes."""
+    buf_madre = io.BytesIO()
+    with pd.ExcelWriter(buf_madre, engine="openpyxl") as w:
+        for h, t in hojas_madre.items():
+            t.to_excel(w, index=False, sheet_name=h)
+
+    buf_621 = io.BytesIO()
+    with pd.ExcelWriter(buf_621, engine="openpyxl") as w:
+        resumen_621.to_excel(w, index=False, sheet_name="ATS_621")
+
+    bytes_cr = None
+    if cruce_621 is not None:
+        buf_cr = io.BytesIO()
+        with pd.ExcelWriter(buf_cr, engine="openpyxl") as w:
+            for h, t in cruce_621.items():
+                t.to_excel(w, index=False, sheet_name=h)
+        bytes_cr = buf_cr.getvalue()
+
+    return buf_madre.getvalue(), buf_621.getvalue(), bytes_cr
+
+
 def render():
     st.subheader("2. Preproceso Madre: Crudo NNSS → ITG + ATS (Contrato 621)")
     cfg = st.session_state["cfg"]
@@ -431,7 +457,7 @@ def render():
     if "Crudo NNSS" in modo:
         c1, c2 = st.columns(2)
         with c1:
-            f_dggi_raw = st.file_uploader("1. Crudo DGGI NNSS (Dggi_tarifa_ITG_DMK_New_*.csv / .xlsx)", type=["csv", "xlsx","zip"], key="up_raw")
+            f_dggi_raw = st.file_uploader("1. Crudo DGGI NNSS (Dggi_tarifa_ITG_DMK_New_*.csv / .xlsx)", type=["csv", "xlsx", "zip"], key="up_raw")
             f_nom_univ = st.file_uploader("2. Nomenclador Interior/AMBA (07. Nomenclador_Interior_AMBA.xlsx)", type=["xlsx"], key="up_univ")
             f_parque = st.file_uploader("3. Parque Móvil - Energías (09. PARQUE MOVIL - ENERGIAS.xlsx)", type=["xlsx"], key="up_pm")
         with c2:
@@ -444,15 +470,22 @@ def render():
 
         listo = all([f_dggi_raw, f_nom_univ, f_parque, f_nom_ramal, f_nom_gt, f_tarifas])
 
-        if st.button("⚙️ Ejecutar Preproceso Madre (ITG + ATS) y Alimentar Módulos 3 y 4", type="primary", disabled=not listo, use_container_width=True):
+        if st.button("⚙️ Ejecutar Preproceso Madre (ITG + ATS) y Alimentar Módulos 3 y 4", type="primary", disabled=not listo, width="stretch"):
             try:
-                with st.spinner("Procesando crudo NNSS, clasificando beneficiarias, calculando ITG/ATS y armando tablas..."):
+                with st.spinner("Procesando crudo NNSS, clasificando beneficiarias, calculando ITG/ATS y preparando descargas..."):
                     hojas_madre, resumen_621, nom_ramal_raw, kpis_madre = _ejecutar_preproceso_madre(
                         f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cfg
                     )
+                    cruce_621 = _ejecutar_cruce_621(resumen_621, f_nnss_621, cfg["IVA"]) if f_nnss_621 is not None else None
+                    bytes_madre, bytes_621, bytes_cr = _generar_excels_m2(hojas_madre, resumen_621, cruce_621)
+
                     st.session_state["hojas_madre"] = hojas_madre
                     st.session_state["resumen_621"] = resumen_621
                     st.session_state["kpis_madre"] = kpis_madre
+                    st.session_state["cruce_621"] = cruce_621
+                    st.session_state["m2_excel_madre"] = bytes_madre
+                    st.session_state["m2_excel_621"] = bytes_621
+                    st.session_state["m2_excel_cr"] = bytes_cr
 
                     # Alimenta directo en memoria a los Módulos 3 y 4
                     st.session_state["df_dggi_dom"] = hojas_madre["Resumen_Tarifario_Dominio"]
@@ -466,11 +499,6 @@ def render():
                         xls_tar.sheet_names[0],
                     )
                     st.session_state["tarifas_ns"] = pd.read_excel(xls_tar, sheet_name=hoja_tar)
-
-                    if f_nnss_621 is not None:
-                        st.session_state["cruce_621"] = _ejecutar_cruce_621(resumen_621, f_nnss_621, cfg["IVA"])
-                    else:
-                        st.session_state["cruce_621"] = None
 
                     st.session_state["bases_cargadas"] = True
                     st.success("✅ Preproceso Madre completado. `Resumen_Tarifario_Dominio` y `Resumen_Tarifario` listos en memoria.")
@@ -495,47 +523,48 @@ def render():
             if st.session_state.get("cruce_621"):
                 cr = st.session_state["cruce_621"]
                 st.markdown("#### ⚖️ Cruce ATS 621 — DGGI vs. NNSS (AMBA)")
-                st.dataframe(cr["Resumen_Jurisdiccion"], use_container_width=True, hide_index=True)
+                st.dataframe(cr["Resumen_Jurisdiccion"], width="stretch", hide_index=True)
                 if len(cr["Alerta_Ratio_ATS_JN"]) > 0:
                     st.warning(f"⚠️ {len(cr['Alerta_Ratio_ATS_JN'])} ramales JN AMBA tienen Ratio ATS fuera de [52% - 55,5%].")
+
+            # Si estaban los datos de una corrida previa pero no los bytes, los genera una sola vez
+            if "m2_excel_madre" not in st.session_state:
+                with st.spinner("Preparando archivos de descarga..."):
+                    b_m, b_6, b_c = _generar_excels_m2(
+                        st.session_state["hojas_madre"],
+                        st.session_state["resumen_621"],
+                        st.session_state.get("cruce_621"),
+                    )
+                    st.session_state["m2_excel_madre"] = b_m
+                    st.session_state["m2_excel_621"] = b_6
+                    st.session_state["m2_excel_cr"] = b_c
 
             st.divider()
             d1, d2, d3 = st.columns(3)
             with d1:
-                buf_madre = io.BytesIO()
-                with pd.ExcelWriter(buf_madre, engine="openpyxl") as w:
-                    for h, t in st.session_state["hojas_madre"].items():
-                        t.to_excel(w, index=False, sheet_name=h)
                 st.download_button(
                     f"⬇️ DGGI_ITG_New_ATS_{cfg['MES_NOMBRE']}.xlsx",
-                    data=buf_madre.getvalue(),
+                    data=st.session_state["m2_excel_madre"],
                     file_name=f"DGGI_ITG_New_ATS_{cfg['MES_NOMBRE']}.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    width="stretch",
                 )
             with d2:
-                buf_621 = io.BytesIO()
-                with pd.ExcelWriter(buf_621, engine="openpyxl") as w:
-                    st.session_state["resumen_621"].to_excel(w, index=False, sheet_name="ATS_621")
                 st.download_button(
                     f"⬇️ ..._ATS_621_{cfg['MES_NOMBRE']}.xlsx",
-                    data=buf_621.getvalue(),
+                    data=st.session_state["m2_excel_621"],
                     file_name=f"DGGI_ITG_New_ATS_{cfg['MES_NOMBRE']}_ATS_621.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    width="stretch",
                 )
             with d3:
-                if st.session_state.get("cruce_621"):
-                    buf_cr = io.BytesIO()
-                    with pd.ExcelWriter(buf_cr, engine="openpyxl") as w:
-                        for h, t in st.session_state["cruce_621"].items():
-                            t.to_excel(w, index=False, sheet_name=h)
+                if st.session_state.get("m2_excel_cr") is not None:
                     st.download_button(
                         f"⬇️ Cruce_ATS621_DGGI_vs_NNSS_{cfg['MES_NOMBRE']}.xlsx",
-                        data=buf_cr.getvalue(),
+                        data=st.session_state["m2_excel_cr"],
                         file_name=f"Cruce_ATS621_DGGI_vs_NNSS_{cfg['MES_NOMBRE']}.xlsx",
                         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True,
+                        width="stretch",
                     )
 
     else:
@@ -548,7 +577,7 @@ def render():
             f_nom_gt = st.file_uploader("3. Nomenclador v2 (ID_LINEA, CUIT)", type=["xlsx"], key="up_gt_b")
             f_nom_ts = st.file_uploader("4. Nomenclador Ramal - TS (IdRamalNS)", type=["xlsx"], key="up_ts_b")
 
-        if st.button("📥 Cargar Bases Procesadas", type="primary", disabled=not all([f_dggi, f_tarifas, f_nom_gt, f_nom_ts]), use_container_width=True):
+        if st.button("📥 Cargar Bases Procesadas", type="primary", disabled=not all([f_dggi, f_tarifas, f_nom_gt, f_nom_ts]), width="stretch"):
             st.session_state["df_dggi_dom"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario_Dominio", engine="openpyxl")
             st.session_state["df_dggi_tar"] = pd.read_excel(f_dggi, sheet_name="Resumen_Tarifario", engine="openpyxl")
             xls_tar = pd.ExcelFile(f_tarifas, engine="openpyxl")
