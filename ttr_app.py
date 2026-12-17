@@ -1,6 +1,10 @@
+import os
+import pickle
+import pandas as pd
 import streamlit as st
 import m1_tarifario, m2_ingesta_ats, m3_matcheo_ttr, m4_be_tmp
 import m5_historico_ingesta, m6_tableros_ttr
+import m7_historico_liquidacion
 
 st.set_page_config(
     page_title="Sistema TTR & Compensaciones",
@@ -28,6 +32,61 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+CACHE_DIR = "cache_local"
+os.makedirs(CACHE_DIR, exist_ok=True)
+
+
+def _guardar_checkpoint():
+    """Guarda en disco el estado de M1 y M2 para sobrevivir a reinicios de PowerShell."""
+    try:
+        # M1 (diccionarios y grillas)
+        if st.session_state.get("tarifas_calculadas"):
+            with open(os.path.join(CACHE_DIR, "m1_state.pkl"), "wb") as f:
+                pickle.dump(
+                    {
+                        "grillas_tarifas": st.session_state.get("grillas_tarifas"),
+                        "diccionarios_ttr": st.session_state.get("diccionarios_ttr"),
+                    },
+                    f,
+                )
+
+        # M2 (DataFrames procesados en Parquet)
+        if st.session_state.get("bases_cargadas"):
+            for key in ["df_dggi_dom", "df_dggi_tar", "nom_gt", "nom_ts", "tarifas_ns"]:
+                df = st.session_state.get(key)
+                if df is not None and isinstance(df, pd.DataFrame):
+                    df.to_parquet(os.path.join(CACHE_DIR, f"{key}.parquet"), index=False)
+        return True
+    except Exception as e:
+        st.sidebar.error(f"Error al guardar checkpoint: {e}")
+        return False
+
+
+def _cargar_checkpoint():
+    """Restaura desde disco el último estado guardado de M1 y M2."""
+    cargado = False
+    try:
+        m1_path = os.path.join(CACHE_DIR, "m1_state.pkl")
+        if os.path.exists(m1_path):
+            with open(m1_path, "rb") as f:
+                m1_data = pickle.load(f)
+            st.session_state["grillas_tarifas"] = m1_data["grillas_tarifas"]
+            st.session_state["diccionarios_ttr"] = m1_data["diccionarios_ttr"]
+            st.session_state["tarifas_calculadas"] = True
+            cargado = True
+
+        claves_m2 = ["df_dggi_dom", "df_dggi_tar", "nom_gt", "nom_ts", "tarifas_ns"]
+        existen_todos = all(os.path.exists(os.path.join(CACHE_DIR, f"{k}.parquet")) for k in claves_m2)
+        if existen_todos:
+            for k in claves_m2:
+                st.session_state[k] = pd.read_parquet(os.path.join(CACHE_DIR, f"{k}.parquet"))
+            st.session_state["bases_cargadas"] = True
+            cargado = True
+        return cargado
+    except Exception as e:
+        st.sidebar.error(f"Error al cargar checkpoint: {e}")
+        return False
 
 
 def _check_login() -> bool:
@@ -119,22 +178,36 @@ with st.sidebar:
     st.write(f"{'✅' if not df_hist_side.empty else '⬜'} **M5:** Histórico ({len(df_hist_side['periodo'].unique()) if not df_hist_side.empty else 0} períodos)")
 
     st.divider()
-    if st.button("Cerrar sesión", use_container_width=True):
+    st.subheader("💾 Respaldo Local (Checkpoint)")
+    c_save, c_load = st.columns(2)
+    with c_save:
+        if st.button("Guardar M1/M2", width="stretch", disabled=not (st.session_state["tarifas_calculadas"] or st.session_state["bases_cargadas"])):
+            if _guardar_checkpoint():
+                st.success("Guardado")
+    with c_load:
+        hay_cache = os.path.exists(os.path.join(CACHE_DIR, "m1_state.pkl")) or os.path.exists(os.path.join(CACHE_DIR, "df_dggi_dom.parquet"))
+        if st.button("Cargar último", width="stretch", disabled=not hay_cache):
+            if _cargar_checkpoint():
+                st.success("Restaurado")
+                st.rerun()
+
+    st.divider()
+    if st.button("Cerrar sesión", width="stretch"):
         st.session_state["autenticado"] = False
         st.rerun()
 
 st.title("🚌 Consola de Liquidación TTR, ATS y Boleto Estudiantil")
 st.caption(f"Período activo: **{mes_etiqueta}** | Resolución **{resolucion}** | Archivo salida: **{mes_archivo}**")
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "1️⃣ Motor de Tarifas",
     "2️⃣ Ingesta & Auditoría ATS",
     "3️⃣ Rama A: Matcheo TTR & Web",
     "4️⃣ Rama B: BE, TMP & Health Check",
     "5️⃣ Carga Histórico",
     "6️⃣ Tableros TTR",
+    "7️⃣ Histórico Liquidación",
 ])
-
 with tab1:
     m1_tarifario.render()
 with tab2:
@@ -147,3 +220,5 @@ with tab5:
     m5_historico_ingesta.render()
 with tab6:
     m6_tableros_ttr.render()
+with tab7:
+    m7_historico_liquidacion.render()
