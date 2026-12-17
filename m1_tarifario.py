@@ -41,7 +41,7 @@ PUENTE_HISTORICO = [
 
 
 def _generar_planilla_control_kp(kp_term, kp_km, dec):
-    """Genera la tabla de control de kilométricas (Secciones 5 a 9) con encabezados claros."""
+    """Genera la tabla de control de kilométricas (Secciones 5 a 9) idéntica al Excel."""
     filas = []
     for sec, k_inf, k_i1, k_i2, k_sup in INTERVALOS_CTRL_KP:
         n_min = round(kp_term + k_inf * kp_km, dec)
@@ -59,23 +59,23 @@ def _generar_planilla_control_kp(kp_term, kp_km, dec):
         sn_var = f"{(sn_dif / sn_min * 100):.0f}%" if sn_min > 0 else "0%"
 
         filas.append({
-            "Sección": sec,
-            "Km Mín": k_inf,
-            "Km Int 1": k_i1,
-            "Km Int 2": k_i2,
-            "Km Máx": k_sup,
-            "Nom Mín ($)": n_min,
-            "Nom Int 1 ($)": n_i1,
-            "Nom Int 2 ($)": n_i2,
-            "Nom Máx ($)": n_max,
-            "Nom Dif ($)": n_dif,
-            "Nom Var (%)": n_var,
-            "S/Nom Mín ($)": sn_min,
-            "S/Nom Int 1 ($)": sn_i1,
-            "S/Nom Int 2 ($)": sn_i2,
-            "S/Nom Máx ($)": sn_max,
-            "S/Nom Dif ($)": sn_dif,
-            "S/Nom Var (%)": sn_var,
+            "SECCION": sec,
+            "KM_INF": k_inf,
+            "KM_INT_01": k_i1,
+            "KM_INT_02": k_i2,
+            "KM_SUP": k_sup,
+            "NOM_MIN": n_min,
+            "NOM_INT_01": n_i1,
+            "NOM_INT_02": n_i2,
+            "NOM_MAX": n_max,
+            "NOM_DIF": n_dif,
+            "NOM_VAR": n_var,
+            "SN_MIN": sn_min,
+            "SN_INT_01": sn_i1,
+            "SN_INT_02": sn_i2,
+            "SN_MAX": sn_max,
+            "SN_DIF": sn_dif,
+            "SN_VAR": sn_var,
         })
     return pd.DataFrame(filas)
 
@@ -265,6 +265,25 @@ def _construir_diccionarios_ttr(grillas):
     }
 
 
+def _generar_excels_m1(grillas, ctrl_kp, cfg):
+    """Genera ambos formatos de Excel una sola vez y devuelve sus bytes."""
+    buf_limpia = io.BytesIO()
+    with pd.ExcelWriter(buf_limpia, engine="openpyxl") as writer:
+        for jur, df_g in grillas.items():
+            df_g.to_excel(writer, sheet_name=jur, index=False)
+        ctrl_kp["PBA"].to_excel(writer, sheet_name="Ctrl_KP_PBA", index=False)
+        ctrl_kp["JN"].to_excel(writer, sheet_name="Ctrl_KP_JN", index=False)
+
+    buf_161 = io.BytesIO()
+    mes_abrev = cfg["MES_NOMBRE"][:3].upper()
+    with pd.ExcelWriter(buf_161, engine="openpyxl") as writer:
+        for jur, df_g in grillas.items():
+            df_h = _generar_formato_historico_161(df_g, cfg["ANIO"], mes_abrev, cfg["RESOLUCION"])
+            df_h.to_excel(writer, sheet_name=f"{jur}_161", index=False)
+
+    return buf_limpia.getvalue(), buf_161.getvalue()
+
+
 def render():
     st.subheader("1. Carga de Tarifas Base NNSS y Cálculo de Bandas")
     st.markdown(
@@ -283,7 +302,7 @@ def render():
                 "Sección": ["1SCN", "2SCN", "3SCN", "4SCN", "5SCN"],
                 "Tarifa Base ($)": [742.810, 861.660, 1002.800, 1151.360, 1337.060],
             }),
-            hide_index=True, use_container_width=True, key="ed_jn",
+            hide_index=True, width="stretch", key="ed_jn",
         )
         term_jn = st.number_input("Terminal KP JN ($)", value=247.120, format="%.3f", key="term_jn")
         bkm_jn = st.number_input("Base Pasajero / km JN ($)", value=37.740, format="%.3f", key="bkm_jn")
@@ -298,7 +317,7 @@ def render():
                 "Base PBA ($)": [1164.47, 1310.02, 1455.58, 1746.70, 2053.54],
                 "Base La Plata ($)": [1268.20, 1398.11, 1560.77, 1871.76, 2177.59],
             }),
-            hide_index=True, use_container_width=True, key="ed_pba",
+            hide_index=True, width="stretch", key="ed_pba",
         )
         term_pba = st.number_input("Terminal KP PBA ($)", value=441.67, format="%.2f", key="term_pba")
         bkm_pba = st.number_input("Base Pasajero / km PBA ($)", value=67.47, format="%.2f", key="bkm_pba")
@@ -312,7 +331,7 @@ def render():
                 "Sección": ["1SCN", "2SCN", "3SCN", "4SCN", "5SCN"],
                 "Base DF ($)": [887.99, 986.70, 1062.70, 1138.77, 1217.48],
             }),
-            hide_index=True, use_container_width=True, key="ed_df",
+            hide_index=True, width="stretch", key="ed_df",
         )
         with st.expander("Servicio Semi Rápido (SR - JN)", expanded=False):
             df_sr_in = st.data_editor(
@@ -320,10 +339,10 @@ def render():
                     "Sección": ["1SRN", "2SRN", "3SRN", "4SRN", "5SRN"],
                     "Base SR ($)": [595.67, 620.15, 667.94, 715.76, 763.24],
                 }),
-                hide_index=True, use_container_width=True, key="ed_sr",
+                hide_index=True, width="stretch", key="ed_sr",
             )
 
-    if st.button("🚀 Calcular Grilla Tarifaria y Activar para Matcheo TTR", type="primary", use_container_width=True):
+    if st.button("🚀 Calcular Grilla Tarifaria y Activar para Matcheo TTR", type="primary", width="stretch"):
         s_jn = df_jn_in["Tarifa Base ($)"].tolist()
         sr_jn = df_sr_in["Base SR ($)"].tolist()
         s_pba = df_pba_in["Base PBA ($)"].tolist()
@@ -339,9 +358,13 @@ def render():
             "JN": _generar_planilla_control_kp(term_jn, bkm_jn, int(dec_jn)),
             "PBA": _generar_planilla_control_kp(term_pba, bkm_pba, int(dec_pba)),
         }
+        b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, st.session_state["cfg"])
+
         st.session_state["grillas_tarifas"] = grillas
         st.session_state["ctrl_kp"] = ctrl_kp
         st.session_state["diccionarios_ttr"] = _construir_diccionarios_ttr(grillas)
+        st.session_state["m1_excel_limpia"] = b_limpia
+        st.session_state["m1_excel_161"] = b_161
         st.session_state["tarifas_calculadas"] = True
         st.success("✅ Tarifas calculadas y guardadas en memoria para el Módulo 3.")
 
@@ -350,16 +373,22 @@ def render():
         ctrl_kp = st.session_state["ctrl_kp"]
         cfg = st.session_state["cfg"]
 
+        # Si venía restaurado de checkpoint sin los bytes de descarga, se generan una sola vez
+        if "m1_excel_limpia" not in st.session_state or "m1_excel_161" not in st.session_state:
+            b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, cfg)
+            st.session_state["m1_excel_limpia"] = b_limpia
+            st.session_state["m1_excel_161"] = b_161
+
         st.divider()
         st.markdown("#### 📋 Planilla Control de Kilométricas (Secciones 5 a 9 — Nominalizada y Sin Nominalizar)")
         jur_ctrl = st.radio("Jurisdicción Control KP:", ["PBA", "JN"], horizontal=True, key="rad_ctrl")
-        st.dataframe(ctrl_kp[jur_ctrl], use_container_width=True, hide_index=True)
+        st.dataframe(ctrl_kp[jur_ctrl], width="stretch", hide_index=True)
 
         st.divider()
         c_prev, c_desc = st.columns([2, 1])
         with c_prev:
             jur_ver = st.radio("Vista previa de grilla completa:", ["JN", "PBA", "DF"], horizontal=True, key="rad_ver")
-            st.dataframe(grillas[jur_ver], use_container_width=True, height=340)
+            st.dataframe(grillas[jur_ver], width="stretch", height=340)
 
         with c_desc:
             st.markdown("#### 📥 Descarga de Excel")
@@ -371,24 +400,16 @@ def render():
                 ],
             )
 
-            buffer = io.BytesIO()
-            with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                if "Limpia" in formato_exp:
-                    for jur, df_g in grillas.items():
-                        df_g.to_excel(writer, sheet_name=jur, index=False)
-                    ctrl_kp["PBA"].to_excel(writer, sheet_name="Ctrl_KP_PBA", index=False)
-                    ctrl_kp["JN"].to_excel(writer, sheet_name="Ctrl_KP_JN", index=False)
-                else:
-                    mes_abrev = cfg["MES_NOMBRE"][:3].upper()
-                    for jur, df_g in grillas.items():
-                        df_h = _generar_formato_historico_161(df_g, cfg["ANIO"], mes_abrev, cfg["RESOLUCION"])
-                        df_h.to_excel(writer, sheet_name=f"{jur}_161", index=False)
-
+            data_descarga = (
+                st.session_state["m1_excel_limpia"]
+                if "Limpia" in formato_exp
+                else st.session_state["m1_excel_161"]
+            )
             nombre_archivo = f"Tarifas_Comerciales_{cfg['MES_ETIQUETA']}.xlsx"
             st.download_button(
                 label=f"⬇️ Descargar {nombre_archivo}",
-                data=buffer.getvalue(),
+                data=data_descarga,
                 file_name=nombre_archivo,
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
