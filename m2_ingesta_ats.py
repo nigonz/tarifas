@@ -30,9 +30,12 @@ def _leer_hoja_flexible(archivo, nombres_preferidos, fallback_primera=False):
 def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cfg):
     iva = cfg["IVA"]
 
-    # 3. Carga de datos
-    if f_dggi_raw.name.lower().endswith(".csv"):
+   # 3. Carga de datos
+    nombre_raw = f_dggi_raw.name.lower()
+    if nombre_raw.endswith(".csv"):
         df = pd.read_csv(f_dggi_raw, encoding="ISO-8859-1", delimiter=";")
+    elif nombre_raw.endswith(".zip"):
+        df = pd.read_csv(f_dggi_raw, compression="zip", encoding="ISO-8859-1", delimiter=";")
     else:
         df = pd.read_excel(f_dggi_raw, engine="openpyxl")
 
