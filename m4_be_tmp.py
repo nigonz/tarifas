@@ -67,6 +67,22 @@ def _ejecutar_rama_b(df_dggi_tar, nom_ts, tarifas_ns, cfg):
     return be_, agrupado_be, tmp_gt, tmp_linea, tmp_inp
 
 
+def _generar_excels_m4(be_, agrupado_be, tmp_gt, tmp_linea, tmp_inp):
+    """Genera los dos archivos Excel una sola vez y devuelve sus bytes."""
+    buf_be = io.BytesIO()
+    with pd.ExcelWriter(buf_be, engine="openpyxl") as writer:
+        be_.to_excel(writer, sheet_name="LiquidacionNL_DGGI", index=False)
+        agrupado_be.to_excel(writer, sheet_name="Resumen_x_Linea", index=False)
+
+    buf_tmp = io.BytesIO()
+    with pd.ExcelWriter(buf_tmp, engine="openpyxl") as writer:
+        tmp_gt.to_excel(writer, sheet_name="Por_Grupo_Tarifario", index=False)
+        tmp_linea.to_excel(writer, sheet_name="Por_ID_Linea", index=False)
+        tmp_inp.to_excel(writer, sheet_name="Solo_INP", index=False)
+
+    return buf_be.getvalue(), buf_tmp.getvalue()
+
+
 def render():
     st.subheader("4. Rama B: Boleto Estudiantil (BE), Tarifa Media Ponderada y Health Check")
 
@@ -74,23 +90,34 @@ def render():
         st.info("⚠️ Cargá primero las bases del mes en el **Módulo 2 (Ingesta & Auditoría ATS)**.")
         return
 
-    if st.button("🧮 Calcular Boleto Estudiantil, TMP y Health Check", type="primary", use_container_width=True):
-        with st.spinner("Calculando compensaciones s/IVA y Tarifa Media Ponderada..."):
+    if st.button("🧮 Calcular Boleto Estudiantil, TMP y Health Check", type="primary", width="stretch"):
+        with st.spinner("Calculando compensaciones s/IVA, TMP y preparando descargas..."):
             be_, agrupado_be, tmp_gt, tmp_linea, tmp_inp = _ejecutar_rama_b(
                 st.session_state["df_dggi_tar"],
                 st.session_state["nom_ts"],
                 st.session_state["tarifas_ns"],
                 st.session_state["cfg"],
             )
+            bytes_be, bytes_tmp = _generar_excels_m4(be_, agrupado_be, tmp_gt, tmp_linea, tmp_inp)
+
             st.session_state["df_be_procesado"] = be_
             st.session_state["agrupado_be"] = agrupado_be
             st.session_state["tmp_resultados"] = (tmp_gt, tmp_linea, tmp_inp)
+            st.session_state["m4_excel_be"] = bytes_be
+            st.session_state["m4_excel_tmp"] = bytes_tmp
 
     if st.session_state["df_be_procesado"] is not None:
         be_ = st.session_state["df_be_procesado"]
         agrupado_be = st.session_state["agrupado_be"]
         tmp_gt, tmp_linea, tmp_inp = st.session_state["tmp_resultados"]
         cfg = st.session_state["cfg"]
+
+        # Si ya estaba calculado de antes pero faltaban los bytes en memoria, los genera una sola vez
+        if "m4_excel_be" not in st.session_state or "m4_excel_tmp" not in st.session_state:
+            with st.spinner("Preparando archivos de descarga..."):
+                bytes_be, bytes_tmp = _generar_excels_m4(be_, agrupado_be, tmp_gt, tmp_linea, tmp_inp)
+                st.session_state["m4_excel_be"] = bytes_be
+                st.session_state["m4_excel_tmp"] = bytes_tmp
 
         # --- HEALTH CHECK VISUAL ---
         st.divider()
@@ -104,7 +131,7 @@ def render():
         df_nulos_impacto = be_[mask_be_nulo & (~be_["CONTRATO"].isin([621, 0]))]
         m4.metric(
             "Nulos MIN_PLENA (con impacto BE)",
-            f"{len(df_nulos_impacto)} filas",
+            f"{fmt_int(len(df_nulos_impacto))} filas",
             delta=f"{fmt_int(df_nulos_impacto['CANTIDAD_USOS'].sum())} usos",
             delta_color="off" if len(df_nulos_impacto) == 0 else "inverse",
         )
@@ -113,48 +140,40 @@ def render():
         mask_be_neg = be_["COMP. BE s/IVA"] < 0
         mask_830 = pd.to_numeric(be_["CONTRATO"], errors="coerce") == 830
         st.caption(
-            f"Registros con `COMP. BE s/IVA < 0`: **{mask_be_neg.sum()}** | "
+            f"Registros con `COMP. BE s/IVA < 0`: **{fmt_int(mask_be_neg.sum())}** | "
             f"Contrato 830 detectado: **{fmt_int(mask_830.sum())}** filas ({fmt_ars(be_.loc[mask_830, 'COMP. BE s/IVA'].sum())})"
         )
 
         if len(df_nulos_impacto) > 0:
             with st.expander("⚠️ Detalle de ramales con MIN_PLENA nulo que liquidan BE"):
-                st.dataframe(
+                df_nulos_fmt = (
                     df_nulos_impacto.groupby(["PROVINCIA", "GRUPO_TARIFARIO", "Linea SILAS DNGFF", "RAMAL", "CONTRATO"], dropna=False)["CANTIDAD_USOS"]
-                    .sum().reset_index().sort_values("CANTIDAD_USOS", ascending=False),
-                    use_container_width=True,
+                    .sum().reset_index().sort_values("CANTIDAD_USOS", ascending=False)
                 )
+                df_nulos_fmt["CANTIDAD_USOS"] = df_nulos_fmt["CANTIDAD_USOS"].map(fmt_int)
+                st.dataframe(df_nulos_fmt, width="stretch", hide_index=True)
 
         c_tmp, c_desc = st.columns([2, 1])
         with c_tmp:
             st.markdown("#### 📈 Tarifa Media Ponderada por Grupo Tarifario")
-            st.dataframe(tmp_gt, use_container_width=True, hide_index=True)
+            tmp_gt_fmt = tmp_gt.copy()
+            tmp_gt_fmt["TarifaMediaPonderada"] = tmp_gt_fmt["TarifaMediaPonderada"].map(fmt_ars)
+            st.dataframe(tmp_gt_fmt, width="stretch", hide_index=True)
 
         with c_desc:
             st.markdown("#### 📥 Descargas Rama B")
-            buf_be = io.BytesIO()
-            with pd.ExcelWriter(buf_be, engine="openpyxl") as writer:
-                be_.to_excel(writer, sheet_name="LiquidacionNL_DGGI", index=False)
-                agrupado_be.to_excel(writer, sheet_name="Resumen_x_Linea", index=False)
-
             st.download_button(
                 label=f"⬇️ LiquidacionNL_DGGI_{cfg['MES_ARCHIVO']}.xlsx",
-                data=buf_be.getvalue(),
+                data=st.session_state["m4_excel_be"],
                 file_name=f"LiquidacionNL_DGGI_{cfg['MES_ARCHIVO']}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
-
-            buf_tmp = io.BytesIO()
-            with pd.ExcelWriter(buf_tmp, engine="openpyxl") as writer:
-                tmp_gt.to_excel(writer, sheet_name="Por_Grupo_Tarifario", index=False)
-                tmp_linea.to_excel(writer, sheet_name="Por_ID_Linea", index=False)
-                tmp_inp.to_excel(writer, sheet_name="Solo_INP", index=False)
 
             st.download_button(
                 label=f"⬇️ tarifa_media_ponderada_{cfg['MES_ARCHIVO']}.xlsx",
-                data=buf_tmp.getvalue(),
+                data=st.session_state["m4_excel_tmp"],
                 file_name=f"tarifa_media_ponderada_{cfg['MES_ARCHIVO']}.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
+                width="stretch",
             )
