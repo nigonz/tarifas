@@ -5,3 +5,4 @@ openpyxl>=3.1.2
 streamlit
 duckdb
 plotly
+jinja2>=3.1.2
