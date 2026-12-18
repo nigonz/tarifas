@@ -88,23 +88,17 @@ def render():
     # KPIs principales con variación MoM / vs período comparado
     usos_c = df_cur["USOS"].sum()
     rec_c = df_cur["Recaudacion_TRSUBE"].sum()
-    rec_nl_c = df_cur["Recaudacion_TRSUBE_NL"].sum()
-    dif_c = rec_c - rec_nl_c
 
-    d_usos = d_rec = d_rec_nl = None
+    d_usos = d_rec = None
     if not df_prev.empty:
         usos_p = df_prev["USOS"].sum()
         rec_p = df_prev["Recaudacion_TRSUBE"].sum()
-        rec_nl_p = df_prev["Recaudacion_TRSUBE_NL"].sum()
         d_usos = f"{((usos_c - usos_p) / usos_p * 100):+.2f}% vs {periodo_comp}" if usos_p else None
         d_rec = f"{((rec_c - rec_p) / rec_p * 100):+.2f}% vs {periodo_comp}" if rec_p else None
-        d_rec_nl = f"{((rec_nl_c - rec_nl_p) / rec_nl_p * 100):+.2f}% vs {periodo_comp}" if rec_nl_p else None
 
-    k1, k2, k3, k4 = st.columns(4)
+    k1, k2 = st.columns(2)
     k1.metric("Usos Totales", fmt_int(usos_c), delta=d_usos)
     k2.metric("Recaudación TRSUBE", fmt_ars(rec_c), delta=d_rec)
-    k3.metric("Recaudación TRSUBE_NL", fmt_ars(rec_nl_c), delta=d_rec_nl)
-    k4.metric("Dif. TRSUBE - NL", fmt_ars(dif_c))
 
     tab1, tab2, tab3, tab4 = st.tabs([
         "💰 Tablero 1: Recaudación",
@@ -181,9 +175,9 @@ def render():
             ("Vista A — Energía 3 (GO) | SGI, SGIKM | FH | Sec. 0 incluida", 3, "grupo", ["SGI", "SGIKM"], "TARIFA BASE ITG TRSUBE_FINAL", True),
             ("Vista B — Energía 1 (GNC) | SGI, SGIKM | FH | Sec. 0 excluida", 1, "grupo", ["SGI", "SGIKM"], "TARIFA BASE ITG TRSUBE_FINAL", False),
             ("Vista C — Energía 2 (Eléctrico) | Todos | FH | Sec. 0 excluida", 2, "grupo", sorted(df_cur["GRUPO_TARIFARIO"].unique().tolist()), "TARIFA BASE ITG TRSUBE_FINAL", False),
-            ("Vista D — Energía 3 (GO) | SGII (líneas dinámicas) | FI", 3, "linea", ["SGII"], "TARIFA BASE ITG TRSUBE_FINAL_NL", True),
-            ("Vista E — Energía 2 (Eléctrico) | SGII (líneas dinámicas) | FI", 2, "linea", ["SGII"], "TARIFA BASE ITG TRSUBE_FINAL_NL", True),
-            ("Vista F — Energía 1 (GNC) | SGII (líneas dinámicas) | FI", 1, "linea", ["SGII"], "TARIFA BASE ITG TRSUBE_FINAL_NL", True),
+            ("Vista D — Energía 3 (GO) | SGII (líneas dinámicas) | FI", 3, "linea", ["SGII"], "TARIFA BASE ITG TRSUBE_FINAL", True),
+            ("Vista E — Energía 2 (Eléctrico) | SGII (líneas dinámicas) | FI", 2, "linea", ["SGII"], "TARIFA BASE ITG TRSUBE_FINAL", True),
+            ("Vista F — Energía 1 (GNC) | SGII (líneas dinámicas) | FI", 1, "linea", ["SGII"], "TARIFA BASE ITG TRSUBE_FINAL", True),
         ]
 
         for titulo, ener, modo, grps, col_val, inc0 in vistas:

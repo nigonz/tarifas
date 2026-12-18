@@ -38,9 +38,7 @@ COLUMNAS_UTIL_ORDEN = [
     "Año",
     "Resolucion",
     "TARIFA BASE ITG TRSUBE_FINAL",
-    "TARIFA BASE ITG TRSUBE_FINAL_NL",
     "Recaudacion_TRSUBE",
-    "Recaudacion_TRSUBE_NL",
     "CONCAT_MACHEO2",
     "CONCAT_MACHEO3",
 ]
@@ -83,10 +81,10 @@ COLS_DECIMAL = [
     "TARIFA",
     "DEBITADO",
     "TARIFA BASE ITG TRSUBE_FINAL",
-    "TARIFA BASE ITG TRSUBE_FINAL_NL",
     "Recaudacion_TRSUBE",
-    "Recaudacion_TRSUBE_NL",
 ]
+
+COLS_OBSOLETAS = ["TARIFA BASE ITG TRSUBE_FINAL_NL", "Recaudacion_TRSUBE_NL"]
 
 fmt_int = lambda x: f"{x:,.0f}".replace(",", ".")
 fmt_millones = lambda x: f"$ {x / 1e6:,.1f} M".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -111,7 +109,7 @@ def _guardar_historico_atomico(df_nuevo: pd.DataFrame, periodo: str):
     _asegurar_directorio()
     if os.path.exists(PATH_PARQUET):
         df_hist = cargar_historico()
-        df_hist = df_hist[df_hist["periodo"] != periodo].copy()
+        df_hist = df_hist[df_hist["periodo"] != periodo].drop(columns=COLS_OBSOLETAS, errors="ignore")
         df_final = pd.concat([df_hist, df_nuevo], ignore_index=True)
     else:
         df_final = df_nuevo.copy()
@@ -244,11 +242,10 @@ def render():
         st.divider()
         st.markdown(f"#### 🛡️ Validación Previa — Período `{periodo}`")
 
-        k1, k2, k3, k4 = st.columns(4)
+        k1, k2, k3 = st.columns(3)
         k1.metric("Registros válidos", fmt_int(meta["filas_validas"]), delta=f"-{meta['filas_descartadas']} filas descartadas", delta_color="off")
         k2.metric("Usos Totales", fmt_int(df_p["USOS"].sum()))
         k3.metric("Recaudación TRSUBE", fmt_millones(df_p["Recaudacion_TRSUBE"].sum()))
-        k4.metric("Recaudación TRSUBE_NL", fmt_millones(df_p["Recaudacion_TRSUBE_NL"].sum()))
 
         res_g = (
             df_p.groupby("GRUPO_TARIFARIO", as_index=False)
@@ -256,18 +253,14 @@ def render():
                 Registros=("USOS", "count"),
                 Usos=("USOS", "sum"),
                 Rec_TRSUBE=("Recaudacion_TRSUBE", "sum"),
-                Rec_TRSUBE_NL=("Recaudacion_TRSUBE_NL", "sum"),
             )
             .sort_values("Usos", ascending=False)
         )
-        res_g["Diferencia"] = res_g["Rec_TRSUBE"] - res_g["Rec_TRSUBE_NL"]
         res_g_fmt = pd.DataFrame({
             "Grupo": res_g["GRUPO_TARIFARIO"],
             "Registros": res_g["Registros"].map(fmt_int),
             "Usos": res_g["Usos"].map(fmt_int),
             "Recaudación TRSUBE": res_g["Rec_TRSUBE"].map(fmt_millones),
-            "Recaudación TRSUBE_NL": res_g["Rec_TRSUBE_NL"].map(fmt_millones),
-            "Diferencia": res_g["Diferencia"].map(fmt_millones),
         })
         st.dataframe(res_g_fmt, use_container_width=True, hide_index=True)
 
@@ -321,7 +314,6 @@ def render():
                 Registros=("USOS", "count"),
                 Usos=("USOS", "sum"),
                 Rec_TRSUBE=("Recaudacion_TRSUBE", "sum"),
-                Rec_TRSUBE_NL=("Recaudacion_TRSUBE_NL", "sum"),
             )
             .sort_values("periodo", ascending=False)
         )
@@ -330,7 +322,6 @@ def render():
             "Registros": res_h["Registros"].map(fmt_int),
             "Usos": res_h["Usos"].map(fmt_int),
             "Recaudación TRSUBE": res_h["Rec_TRSUBE"].map(fmt_millones),
-            "Recaudación TRSUBE_NL": res_h["Rec_TRSUBE_NL"].map(fmt_millones),
             "Archivo": res_h["nombre_de_archivo"],
             "Fecha de Carga": res_h["fecha_de_carga"],
         })
