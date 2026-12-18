@@ -41,7 +41,11 @@ COLUMNAS_UTIL_ORDEN = [
     "TARIFA BASE ITG TRSUBE_FINAL_NL",
     "Recaudacion_TRSUBE",
     "Recaudacion_TRSUBE_NL",
+    "CONCAT_MACHEO2",
+    "CONCAT_MACHEO3",
 ]
+
+COLS_OPCIONALES = ["CONCAT_MACHEO3"]
 
 COLS_TEXTO = [
     "LINEA_SILAS_DNGFF",
@@ -58,6 +62,8 @@ COLS_TEXTO = [
     "SubSeccion",
     "norm_por_Tarifa",
     "Resolucion",
+    "CONCAT_MACHEO2",
+    "CONCAT_MACHEO3",
 ]
 
 COLS_ENTERO = [
@@ -140,7 +146,7 @@ def _leer_base_streaming(file_bytes: bytes, nombre_archivo: str, periodo: str):
     headers = [str(h).strip() if h is not None else "" for h in header_raw]
     header_to_idx = {h: idx for idx, h in enumerate(headers) if h}
 
-    faltantes = [c for c in COLUMNAS_UTIL_ORDEN if c not in header_to_idx]
+    faltantes = [c for c in COLUMNAS_UTIL_ORDEN if c not in header_to_idx and c not in COLS_OPCIONALES]
     if faltantes:
         wb.close()
         raise ValueError(f"Faltan columnas obligatorias en la hoja 'Base': {', '.join(faltantes)}")
@@ -150,7 +156,8 @@ def _leer_base_streaming(file_bytes: bytes, nombre_archivo: str, periodo: str):
     columnas_extra = [h for h in headers if h and h not in columnas_conocidas]
 
     idx_grupo = header_to_idx["GRUPO_TARIFARIO"]
-    indices_util = [header_to_idx[c] for c in COLUMNAS_UTIL_ORDEN]
+    columnas_util = [c for c in COLUMNAS_UTIL_ORDEN if c in header_to_idx]
+    indices_util = [header_to_idx[c] for c in columnas_util]
 
     registros = []
     filas_totales_leidas = 0
@@ -165,10 +172,10 @@ def _leer_base_streaming(file_bytes: bytes, nombre_archivo: str, periodo: str):
 
     wb.close()
 
-    df = pd.DataFrame(registros, columns=COLUMNAS_UTIL_ORDEN)
+    df = pd.DataFrame(registros, columns=columnas_util)
 
     # Tipado estricto sin redondear decimales
-    for c in COLS_TEXTO:
+    for c in [c for c in COLS_TEXTO if c in df.columns]:
         df[c] = df[c].astype(str).str.strip()
         df.loc[df[c].isin(["None", "nan", "NaN"]), c] = ""
 
