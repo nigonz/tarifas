@@ -128,8 +128,9 @@ def render():
         with cf5:
             linea_sel = st.multiselect("Línea", sorted(df_cur["LINEA_SILAS_DNGFF"].unique()), default=[], key="t1_linea")
         concat_sel = []
+        tiene_concat = "CONCAT_MACHEO2" in df_cur.columns and (df_cur["CONCAT_MACHEO2"].fillna("").astype(str) != "").any()
         with cf6:
-            if "CONCAT_MACHEO2" in df_cur.columns:
+            if tiene_concat:
                 concat_sel = st.multiselect("CONCAT_MACHEO2", sorted(df_cur["CONCAT_MACHEO2"].astype(str).unique()), default=[], key="t1_concat")
             else:
                 st.caption("CONCAT_MACHEO2 no disponible: volvé a guardar el período en el Módulo 5.")
