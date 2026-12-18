@@ -51,7 +51,13 @@ def _resaltar_diferencias(df_comp: pd.DataFrame, cols_diff: list):
 
 
 def _formatear_tabla(df: pd.DataFrame, cols_int: list = (), cols_ars: list = ()):
-    return df.style.format(fmt_int, subset=list(cols_int), na_rep="").format(fmt_ars, subset=list(cols_ars), na_rep="")
+    if df.size <= pd.get_option("styler.render.max_elements"):
+        return df.style.format(fmt_int, subset=list(cols_int), na_rep="").format(fmt_ars, subset=list(cols_ars), na_rep="")
+    out = df.copy()
+    for cols, fmt in ((cols_int, fmt_int), (cols_ars, fmt_ars)):
+        for c in cols:
+            out[c] = out[c].map(lambda v: "" if pd.isna(v) else fmt(v))
+    return out
 
 
 def render():
