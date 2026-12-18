@@ -192,11 +192,11 @@ def _leer_base_streaming(file_bytes: bytes, nombre_archivo: str, periodo: str):
 
 
 def render():
-    st.subheader("5. Carga Mensual al Histórico (Streaming + DuckDB/Parquet)")
+    st.subheader("5. Base Matcheo TTR — Carga Mensual (Streaming + DuckDB/Parquet)")
 
     st.caption(
-        "Subí el Excel mensual del macheo TTR (hoja `Base`). El sistema lee en modo streaming, "
-        "descarta las filas de totales y las ~130 columnas auxiliares/one-hot, y guarda solo las 30 columnas útiles + metadatos."
+        "Cargá el macheo mensual TTR directo desde la memoria del **Módulo 3** o subiendo el Excel (hoja `Base`). "
+        "El sistema descarta las filas de totales y las ~130 columnas auxiliares/one-hot, y guarda solo las columnas útiles + metadatos."
     )
 
     c1, c2 = st.columns([1, 2])
@@ -264,7 +264,7 @@ def render():
         })
         st.dataframe(res_g_fmt, use_container_width=True, hide_index=True)
 
-        # Alerta si hay categorías nuevas respecto del histórico previo
+        # Alerta si hay categorías nuevas respecto de la base previa
         df_hist = cargar_historico()
         periodo_existe = (not df_hist.empty) and (periodo in df_hist["periodo"].values)
 
@@ -279,7 +279,7 @@ def render():
             info_existente = df_hist[df_hist["periodo"] == periodo]
             fecha_ant = info_existente["fecha_de_carga"].iloc[0]
             st.warning(
-                f"⚠️ El período **{periodo}** ya existe en el histórico "
+                f"⚠️ El período **{periodo}** ya existe en la **Base Matcheo TTR** "
                 f"({fmt_int(len(info_existente))} registros cargados el `{fecha_ant}`)."
             )
             habilitar_guardado = st.checkbox(
@@ -289,24 +289,24 @@ def render():
             )
 
         if st.button(
-            f"✅ Confirmar y Guardar {periodo} en el Histórico",
+            f"✅ Confirmar y Guardar {periodo} en Base Matcheo TTR",
             type="primary",
             disabled=not habilitar_guardado,
-            use_container_width=True,
+            width="stretch",
         ):
             try:
                 _guardar_historico_atomico(df_p, periodo)
-                st.success(f"🎉 Período `{periodo}` guardado correctamente en DuckDB y Parquet.")
+                st.success(f"🎉 Período `{periodo}` guardado correctamente en la Base Matcheo TTR.")
                 st.session_state["m5_df_preview"] = None
             except Exception as e:
-                st.error(f"❌ Error al guardar en el histórico: {e}")
+                st.error(f"❌ Error al guardar en la Base Matcheo TTR: {e}")
 
-    # Resumen del histórico actual
+    # Resumen de la base actual
     st.divider()
-    st.markdown("#### 🗄️ Períodos Cargados en el Histórico")
+    st.markdown("#### 🗄️ Períodos Cargados — Base Matcheo TTR")
     df_h = cargar_historico()
     if df_h.empty:
-        st.info("Todavía no hay períodos cargados en el histórico. Subí el primer Excel arriba.")
+        st.info("Todavía no hay períodos cargados en la Base Matcheo TTR. Subí el primer Excel o cargalo directo desde el Módulo 3.")
     else:
         res_h = (
             df_h.groupby(["periodo", "fecha_de_carga", "nombre_de_archivo"], as_index=False)
