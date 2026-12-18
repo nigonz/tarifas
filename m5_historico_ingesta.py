@@ -84,8 +84,6 @@ COLS_DECIMAL = [
     "Recaudacion_TRSUBE",
 ]
 
-COLS_OBSOLETAS = ["TARIFA BASE ITG TRSUBE_FINAL_NL", "Recaudacion_TRSUBE_NL"]
-
 fmt_int = lambda x: f"{x:,.0f}".replace(",", ".")
 fmt_millones = lambda x: f"$ {x / 1e6:,.1f} M".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -109,7 +107,7 @@ def _guardar_historico_atomico(df_nuevo: pd.DataFrame, periodo: str):
     _asegurar_directorio()
     if os.path.exists(PATH_PARQUET):
         df_hist = cargar_historico()
-        df_hist = df_hist[df_hist["periodo"] != periodo].drop(columns=COLS_OBSOLETAS, errors="ignore")
+        df_hist = df_hist[df_hist["periodo"] != periodo].copy()
         df_final = pd.concat([df_hist, df_nuevo], ignore_index=True)
     else:
         df_final = df_nuevo.copy()
