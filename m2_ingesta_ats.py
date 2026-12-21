@@ -1,14 +1,14 @@
 import gc
 import io
+import json
 import os
+import shutil
 import tempfile
+import zipfile
 import duckdb
 import numpy as np
 import pandas as pd
 import streamlit as st
-import io
-import zipfile
-import json
 
 CONTRATOS_ATS = [621]
 CONTRATOS_ESTUDIANTILES = [830, 831, 832, 833]
@@ -31,6 +31,7 @@ def _leer_hoja_flexible(archivo, nombres_preferidos, fallback_primera=False):
     if fallback_primera and len(xls.sheet_names) > 0:
         return pd.read_excel(xls, sheet_name=xls.sheet_names[0])
     raise ValueError(f"No se encontró {nombres_preferidos} en '{archivo.name}'. Hojas: {xls.sheet_names}")
+
 
 def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cfg):
     iva = float(cfg["IVA"])
@@ -378,7 +379,6 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
     finally:
         if con is not None:
             con.close()
-        import shutil
         shutil.rmtree(tmp_dir, ignore_errors=True)
         gc.collect()
 
@@ -402,6 +402,7 @@ def generar_zip_publicacion(hojas_dict: dict, kpis: dict, periodo: str) -> bytes
         }
         zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
     return buf.getvalue()
+
 
 def _ejecutar_cruce_621(resumen_621, f_nnss_621, iva):
     dggi = resumen_621.copy()
@@ -540,7 +541,7 @@ def render():
     if "Crudo NNSS" in modo:
         c1, c2 = st.columns(2)
         with c1:
-            f_dggi_raw = st.file_uploader("1. Crudo DGGI NNSS (Dggi_tarifa_ITG_DMK_New_*.parquet / .csv / .xlsx)", type=["parquet", "csv", "xlsx", "zip"], key="up_raw",)
+            f_dggi_raw = st.file_uploader("1. Crudo DGGI NNSS (Dggi_tarifa_ITG_DMK_New_*.parquet / .csv / .xlsx)", type=["parquet", "csv", "xlsx", "zip"], key="up_raw")
             f_nom_univ = st.file_uploader("2. Nomenclador Interior/AMBA (07. Nomenclador_Interior_AMBA.xlsx)", type=["xlsx"], key="up_univ")
             f_parque = st.file_uploader("3. Parque Móvil - Energías (09. PARQUE MOVIL - ENERGIAS.xlsx)", type=["xlsx"], key="up_pm")
         with c2:
@@ -650,10 +651,9 @@ def render():
                         width="stretch",
                     )
 
-                    
-                hojas_pub = st.session_state.get("hojas_madre")
-                kpis_pub = st.session_state.get("kpis_madre", {})
-                if hojas_pub:
+            hojas_pub = st.session_state.get("hojas_madre")
+            kpis_pub = st.session_state.get("kpis_madre", {})
+            if hojas_pub:
                 zip_pub = generar_zip_publicacion(
                     hojas_pub,
                     kpis_pub,
@@ -664,6 +664,7 @@ def render():
                     data=zip_pub,
                     file_name=f"datos_publicados_{cfg['ANIO']}_{cfg['MES_NOMBRE']}.zip",
                     mime="application/zip",
+                    width="stretch",
                 )
 
     else:
