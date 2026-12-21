@@ -31,8 +31,11 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
     iva = cfg["IVA"]
 
     # 3. Carga de datos optimizada
+
     nombre_raw = f_dggi_raw.name.lower()
-    if nombre_raw.endswith(".csv"):
+    if nombre_raw.endswith(".parquet"):
+        df = pd.read_parquet(f_dggi_raw, engine="pyarrow")
+    elif nombre_raw.endswith(".csv"):
         df = pd.read_csv(f_dggi_raw, encoding="ISO-8859-1", delimiter=";", low_memory=False)
     elif nombre_raw.endswith(".zip"):
         df = pd.read_csv(f_dggi_raw, compression="zip", encoding="ISO-8859-1", delimiter=";", low_memory=False)
