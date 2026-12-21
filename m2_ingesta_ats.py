@@ -6,6 +6,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 import streamlit as st
+import io
+import zipfile
+import json
 
 CONTRATOS_ATS = [621]
 CONTRATOS_ESTUDIANTILES = [830, 831, 832, 833]
@@ -379,6 +382,26 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         shutil.rmtree(tmp_dir, ignore_errors=True)
         gc.collect()
 
+
+def generar_zip_publicacion(hojas_dict: dict, kpis: dict, periodo: str) -> bytes:
+    """Empaqueta todos los .parquet + meta.json en un ZIP listo para descomprimir en datos_publicados/."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        hojas_guardadas = []
+        for nombre, df in hojas_dict.items():
+            if isinstance(df, pd.DataFrame) and not df.empty:
+                pq_buf = io.BytesIO()
+                df.to_parquet(pq_buf, engine="pyarrow", index=False)
+                zf.writestr(f"{nombre}.parquet", pq_buf.getvalue())
+                hojas_guardadas.append(nombre)
+
+        meta = {
+            "periodo": periodo,
+            "hojas": hojas_guardadas,
+            "kpis": kpis,
+        }
+        zf.writestr("meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
+    return buf.getvalue()
 
 def _ejecutar_cruce_621(resumen_621, f_nnss_621, iva):
     dggi = resumen_621.copy()
