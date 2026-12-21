@@ -650,13 +650,21 @@ def render():
                         width="stretch",
                     )
 
-                
-            zip_pub = generar_zip_publicacion(hojas_madre, kpis_madre, periodo=f"{cfg['ANIO']}-{cfg['MES_NOMBRE']}")
-            st.download_button( "📦 Descargar paquete publicado (para datos_publicados/)",
-            data=zip_pub,
-            file_name=f"datos_publicados_{cfg['ANIO']}_{cfg['MES_NOMBRE']}.zip",
-            mime="application/zip",
-        )
+                    
+                hojas_pub = st.session_state.get("hojas_madre")
+                kpis_pub = st.session_state.get("kpis_madre", {})
+                if hojas_pub:
+                zip_pub = generar_zip_publicacion(
+                    hojas_pub,
+                    kpis_pub,
+                    periodo=f"{cfg['ANIO']}-{cfg['MES_NOMBRE']}",
+                )
+                st.download_button(
+                    "📦 Descargar paquete publicado (para datos_publicados/)",
+                    data=zip_pub,
+                    file_name=f"datos_publicados_{cfg['ANIO']}_{cfg['MES_NOMBRE']}.zip",
+                    mime="application/zip",
+                )
 
     else:
         # Modo B: Carga directa de DGGI_ITG_New_ATS ya procesado
