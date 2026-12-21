@@ -130,13 +130,13 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         cols_raw = [r[0] for r in con.execute("DESCRIBE raw_src").fetchall()]
         mapa_cols = {c.strip(): c for c in cols_raw}
 
-       def col_num(nombre, default="0.0"):
+        def col_num(nombre, default="0.0"):
             return f'COALESCE(TRY_CAST(r."{mapa_cols[nombre]}" AS DOUBLE), 0.0)' if nombre in mapa_cols else default
 
-       def col_int(nombre):
+        def col_int(nombre):
             return f'TRY_CAST(r."{mapa_cols[nombre]}" AS BIGINT)' if nombre in mapa_cols else "CAST(NULL AS BIGINT)"
 
-       def col_str(nombre):
+        def col_str(nombre):
             return f'UPPER(TRIM(CAST(r."{mapa_cols[nombre]}" AS VARCHAR)))' if nombre in mapa_cols else "CAST(NULL AS VARCHAR)"
 
         rec_expr = col_num("MONTO") if "MONTO" in mapa_cols else col_num("RECAUDACION")
