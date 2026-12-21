@@ -650,6 +650,14 @@ def render():
                         width="stretch",
                     )
 
+                
+            zip_pub = generar_zip_publicacion(hojas_madre, kpis_madre, periodo=f"{cfg['ANIO']}-{cfg['MES_NOMBRE']}")
+            st.download_button( "📦 Descargar paquete publicado (para datos_publicados/)",
+            data=zip_pub,
+            file_name=f"datos_publicados_{cfg['ANIO']}_{cfg['MES_NOMBRE']}.zip",
+            mime="application/zip",
+        )
+
     else:
         # Modo B: Carga directa de DGGI_ITG_New_ATS ya procesado
         c1, c2 = st.columns(2)
