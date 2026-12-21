@@ -118,6 +118,8 @@ def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cf
         # 3. Abrir DuckDB con límite de memoria para no caer en OOM
         con = duckdb.connect(ruta_db)
         con.execute("SET memory_limit = '512MB'")
+        con.execute("SET threads = 1")
+        con.execute("SET preserve_insertion_order = false")
         con.execute(f"SET temp_directory = '{tmp_dir}'")
 
         con.register("nom_lineas_df", nom_lineas)
