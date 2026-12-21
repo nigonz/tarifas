@@ -1,5 +1,8 @@
 import gc
 import io
+import os
+import tempfile
+import duckdb
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -26,300 +29,353 @@ def _leer_hoja_flexible(archivo, nombres_preferidos, fallback_primera=False):
         return pd.read_excel(xls, sheet_name=xls.sheet_names[0])
     raise ValueError(f"No se encontró {nombres_preferidos} en '{archivo.name}'. Hojas: {xls.sheet_names}")
 
-
 def _ejecutar_preproceso_madre(f_dggi_raw, f_nom_univ, f_nom_ramal, f_parque, cfg):
-    iva = cfg["IVA"]
-
-    # 3. Carga de datos optimizada
-
+    iva = float(cfg["IVA"])
     nombre_raw = f_dggi_raw.name.lower()
-    if nombre_raw.endswith(".parquet"):
-        df = pd.read_parquet(f_dggi_raw, engine="pyarrow")
-    elif nombre_raw.endswith(".csv"):
-        df = pd.read_csv(f_dggi_raw, encoding="ISO-8859-1", delimiter=";", low_memory=False)
-    elif nombre_raw.endswith(".zip"):
-        df = pd.read_csv(f_dggi_raw, compression="zip", encoding="ISO-8859-1", delimiter=";", low_memory=False)
-    else:
-        df = pd.read_excel(f_dggi_raw, engine="openpyxl")
 
-    nom_lineas_raw = _leer_hoja_flexible(f_nom_univ, ["Nomenclador_Interior"], fallback_primera=True)
-    nom_ramal_raw = _leer_hoja_flexible(f_nom_ramal, ["NOMENCLADOR TS"], fallback_primera=True)
-    pme_raw = _leer_hoja_flexible(f_parque, ["Nomenclador_PM_E"])
-    tipo_energia_raw = _leer_hoja_flexible(f_parque, ["Tipo_Energia"])
+    # Archivos temporales para que DuckDB trabaje directo en disco (evita picos de RAM)
+    tmp_dir = tempfile.mkdtemp(prefix="ttr_m2_")
+    ruta_db = os.path.join(tmp_dir, "m2.duckdb")
+    ruta_raw = None
+    con = None
 
-    # 4. Normalización in-place
-    df.columns = df.columns.str.strip()
-    df.rename(columns={"MONTO": "RECAUDACION"}, inplace=True)
+    try:
+        # 1. Guardar crudo en disco (sin duplicarlo en Pandas si es .parquet o .csv)
+        if nombre_raw.endswith(".parquet"):
+            ruta_raw = os.path.join(tmp_dir, "raw.parquet")
+            with open(ruta_raw, "wb") as f:
+                f.write(f_dggi_raw.getbuffer())
+            sql_fuente = f"SELECT * FROM read_parquet('{ruta_raw}')"
+        elif nombre_raw.endswith(".csv"):
+            ruta_raw = os.path.join(tmp_dir, "raw.csv")
+            with open(ruta_raw, "wb") as f:
+                f.write(f_dggi_raw.getbuffer())
+            sql_fuente = (
+                f"SELECT * FROM read_csv_auto('{ruta_raw}', "
+                f"delim=';', encoding='latin1', ignore_errors=true)"
+            )
+        elif nombre_raw.endswith(".zip"):
+            df_tmp = pd.read_csv(f_dggi_raw, compression="zip", encoding="ISO-8859-1", delimiter=";", low_memory=False)
+            ruta_raw = os.path.join(tmp_dir, "raw.parquet")
+            df_tmp.to_parquet(ruta_raw, engine="pyarrow", index=False)
+            del df_tmp
+            gc.collect()
+            sql_fuente = f"SELECT * FROM read_parquet('{ruta_raw}')"
+        else:
+            df_tmp = pd.read_excel(f_dggi_raw, engine="openpyxl")
+            ruta_raw = os.path.join(tmp_dir, "raw.parquet")
+            df_tmp.to_parquet(ruta_raw, engine="pyarrow", index=False)
+            del df_tmp
+            gc.collect()
+            sql_fuente = f"SELECT * FROM read_parquet('{ruta_raw}')"
 
-    for c in ["DOMINIO", "MK", "VIAJE INTEGRADO", "MEDIOS_DE_PAGO"]:
-        if c in df.columns:
-            df[c] = df[c].astype("string").str.strip().str.upper()
+        # 2. Leer y normalizar nomencladores (son chicos)
+        nom_lineas_raw = _leer_hoja_flexible(f_nom_univ, ["Nomenclador_Interior"], fallback_primera=True)
+        nom_ramal_raw = _leer_hoja_flexible(f_nom_ramal, ["NOMENCLADOR TS"], fallback_primera=True)
+        pme_raw = _leer_hoja_flexible(f_parque, ["Nomenclador_PM_E"])
+        tipo_energia_raw = _leer_hoja_flexible(f_parque, ["Tipo_Energia"])
 
-    for c in ["TARIFA", "DEBITADO", "DESCUENTO X INTEGRACION", "CANTIDAD_USOS", "RECAUDACION",
-              "TOTAL DESC POR INTEGRACION", "DESCUENTO_TOTAL", "DESCUENTO_ATRIBUTOS"]:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0)
+        nom_lineas = nom_lineas_raw[[
+            "ID_LINEA", "GT", "SILAS - AMBA", "ID_EMPRESA", "Razon social",
+            "Jurisdiccion", "Provincia", "Localidad", "Departamento"
+        ]].copy().rename(columns={
+            "GT": "GRUPO_TARIFARIO",
+            "SILAS - AMBA": "LINEA_SILAS_DNGFF",
+            "ID_EMPRESA": "ID_EMPRESA_NOM",
+            "Razon social": "RAZON_SOCIAL",
+            "Jurisdiccion": "JURISDICCION",
+            "Provincia": "PROVINCIA",
+            "Localidad": "MUNICIPIO",
+            "Departamento": "DEPARTAMENTO",
+        })
+        nom_lineas["ID_LINEA"] = pd.to_numeric(nom_lineas["ID_LINEA"], errors="coerce").astype("Int64")
+        nom_lineas["ID_EMPRESA_NOM"] = pd.to_numeric(nom_lineas["ID_EMPRESA_NOM"], errors="coerce").astype("Int64")
+        for c in ["GRUPO_TARIFARIO", "LINEA_SILAS_DNGFF", "RAZON_SOCIAL",
+                  "JURISDICCION", "PROVINCIA", "MUNICIPIO", "DEPARTAMENTO"]:
+            nom_lineas[c] = nom_lineas[c].astype("string").str.strip()
+        nom_lineas = nom_lineas.dropna(subset=["ID_LINEA"]).drop_duplicates(subset=["ID_LINEA"])
+        del nom_lineas_raw
 
-    for c in ["ID_EMPRESA", "ID_LINEA", "RAMAL", "CONTRATO", "INTERNO"]:
-        if c in df.columns:
-            df[c] = pd.to_numeric(df[c], errors="coerce").astype("Int64")
-
-    # 5. Nomenclador de líneas
-    nom_lineas = nom_lineas_raw[[
-        "ID_LINEA", "GT", "SILAS - AMBA", "ID_EMPRESA", "Razon social",
-        "Jurisdiccion", "Provincia", "Localidad", "Departamento"
-    ]].copy().rename(columns={
-        "GT": "GRUPO_TARIFARIO",
-        "SILAS - AMBA": "LINEA_SILAS_DNGFF",
-        "ID_EMPRESA": "ID_EMPRESA_NOM",
-        "Razon social": "RAZON_SOCIAL",
-        "Jurisdiccion": "JURISDICCION",
-        "Provincia": "PROVINCIA",
-        "Localidad": "MUNICIPIO",
-        "Departamento": "DEPARTAMENTO",
-    })
-    nom_lineas["ID_LINEA"] = pd.to_numeric(nom_lineas["ID_LINEA"], errors="coerce").astype("Int64")
-    nom_lineas["ID_EMPRESA_NOM"] = pd.to_numeric(nom_lineas["ID_EMPRESA_NOM"], errors="coerce").astype("Int64")
-    for c in ["GRUPO_TARIFARIO", "LINEA_SILAS_DNGFF", "RAZON_SOCIAL",
-              "JURISDICCION", "PROVINCIA", "MUNICIPIO", "DEPARTAMENTO"]:
-        nom_lineas[c] = nom_lineas[c].astype("string").str.strip()
-    nom_lineas = nom_lineas.dropna(subset=["ID_LINEA"]).drop_duplicates(subset=["ID_LINEA"])
-    del nom_lineas_raw
-
-    # 6. Nomenclador ramal y Parque Móvil
-    nom_ramal = nom_ramal_raw[["IdRamalNS", "TIPO DE SERVICIO FINAL"]].copy().rename(
-        columns={"IdRamalNS": "RAMAL", "TIPO DE SERVICIO FINAL": "TIPO_SERVICIO"}
-    )
-    nom_ramal["RAMAL"] = pd.to_numeric(nom_ramal["RAMAL"], errors="coerce").astype("Int64")
-    nom_ramal["TIPO_SERVICIO"] = nom_ramal["TIPO_SERVICIO"].astype("string").str.strip().str.upper()
-    nom_ramal = nom_ramal.dropna(subset=["RAMAL"]).drop_duplicates(subset="RAMAL")
-
-    pme = pme_raw[["DOMINIO", "ENERGIA"]].copy()
-    pme["DOMINIO"] = pme["DOMINIO"].astype("string").str.strip().str.upper()
-    pme["ENERGIA"] = pd.to_numeric(pme["ENERGIA"], errors="coerce").astype("Int64")
-    pme = pme.dropna(subset=["DOMINIO"]).drop_duplicates(subset="DOMINIO")
-
-    mapa_energia = dict(zip(
-        pd.to_numeric(tipo_energia_raw["ENERGIA"], errors="coerce"),
-        tipo_energia_raw["CONCEPTO"].astype(str).str.strip().str.upper(),
-    ))
-    del pme_raw, tipo_energia_raw
-    gc.collect()
-
-    # 7. Enriquecimiento
-    d = df.merge(nom_lineas, on="ID_LINEA", how="left", validate="m:1")
-    del df, nom_lineas
-    d = d.merge(nom_ramal, on="RAMAL", how="left", validate="m:1")
-    del nom_ramal
-    d = d.merge(pme, on="DOMINIO", how="left", validate="m:1")
-    del pme
-    gc.collect()
-
-    d["ES_BENEFICIARIA"] = np.where(d["GRUPO_TARIFARIO"].notna(), "SI", "NO")
-    gt_upper = d["GRUPO_TARIFARIO"].astype("string").str.strip().str.upper()
-    es_amba = gt_upper.isin(GRUPOS_AMBA).fillna(False).to_numpy()
-    es_inp = gt_upper.eq(GRUPO_INP).fillna(False).to_numpy()
-    d["AMBA"] = np.select([es_amba, es_inp], ["SI", "AMBA - INP"], default="NO")
-
-    d["EN_PARQUE_MOVIL"] = np.where(d["ENERGIA"].notna(), "SI", "NO")
-    d["TIPO_ENERGIA"] = d["ENERGIA"].fillna(ENERGIA_DEFECTO).astype("Int64")
-    d["ENERGIA_DESC"] = d["TIPO_ENERGIA"].map(mapa_energia).astype("string")
-    d.drop(columns="ENERGIA", inplace=True)
-
-    for c in ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "DEPARTAMENTO", "GRUPO_TARIFARIO",
-              "RAZON_SOCIAL", "LINEA_SILAS_DNGFF", "TIPO_SERVICIO"]:
-        d[c] = d[c].astype("string").fillna(SIN_DATO)
-
-    sin_emp = d["ID_EMPRESA_NOM"].isna().to_numpy()
-    misma_emp = (d["ID_EMPRESA"] == d["ID_EMPRESA_NOM"]).fillna(False).to_numpy()
-    d["COINCIDE_EMPRESA"] = np.select([sin_emp, misma_emp], [SIN_DATO, "SI"], default="NO")
-
-    # 8. Marcas de beneficio
-    d["ES_INTEGRADO"] = np.where(d["VIAJE INTEGRADO"].astype("string").eq("SI"), "SI", "NO")
-    es_ats = d["CONTRATO"].isin(CONTRATOS_ATS).to_numpy()
-    es_est = d["CONTRATO"].isin(CONTRATOS_ESTUDIANTILES).to_numpy()
-    tiene_desc = (d["DESCUENTO_ATRIBUTOS"] > 0).to_numpy()
-
-    d["ES_ATS"] = np.where(es_ats, "SI", "NO")
-    d["ES_ESTUDIANTIL"] = np.where(es_est, "SI", "NO")
-    d["ES_OTRO_BENEFICIO"] = np.where(tiene_desc & ~es_ats & ~es_est, "SI", "NO")
-    d["TIPO_BENEFICIO"] = np.select(
-        [es_ats, es_est, tiene_desc & ~es_ats & ~es_est],
-        ["ATS", "ESTUDIANTIL", "OTRO BENEFICIO"],
-        default="SIN BENEFICIO",
-    )
-
-    # 9. Compensaciones y controles (sin duplicar columnas intermedias innecesarias)
-    u = d["CANTIDAD_USOS"]
-    d["COMP. ITG"] = d["TOTAL DESC POR INTEGRACION"]
-    d["COMP. ITG s/IVA"] = d["COMP. ITG"] / iva
-    d["COMP. ATS"] = np.where(es_ats, d["DESCUENTO_ATRIBUTOS"], 0.0)
-    d["COMP. ATS s/IVA"] = d["COMP. ATS"] / iva
-    d["DESCUENTO_TOTAL s/IVA"] = d["DESCUENTO_TOTAL"] / iva
-    d["COMP. TOTAL s/IVA"] = d["COMP. ITG s/IVA"] + d["COMP. ATS s/IVA"]
-
-    d["DIF_RECAUDACION"] = ((d["DEBITADO"] * u) - d["RECAUDACION"]).round(2)
-    d["DIF_DESC_TOTAL"] = (((d["TARIFA"] - d["DEBITADO"]) * u) - d["DESCUENTO_TOTAL"]).round(2)
-    d["DIF_ITG"] = ((d["DESCUENTO X INTEGRACION"] * u) - d["COMP. ITG"]).round(2)
-    d["DIF_ATS"] = (np.where(es_ats, (d["TARIFA"] - d["DEBITADO"] - d["DESCUENTO X INTEGRACION"]) * u, 0.0) - d["COMP. ATS"]).round(2)
-
-    # Optimización de memoria: pasar columnas de baja cardinalidad a category antes de agrupar
-    for c in ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA", "ES_BENEFICIARIA", "MEDIOS_DE_PAGO", "ENERGIA_DESC"]:
-        if c in d.columns:
-            d[c] = d[c].astype("category")
-
-    agg_std = dict(
-        RECAUDACION=("RECAUDACION", "sum"),
-        USOS=("CANTIDAD_USOS", "sum"),
-        DESCUENTO_TOTAL=("DESCUENTO_TOTAL", "sum"),
-        DESCUENTO_TOTAL_sIVA=("DESCUENTO_TOTAL s/IVA", "sum"),
-        COMP_ITG=("COMP. ITG", "sum"),
-        COMP_ITG_sIVA=("COMP. ITG s/IVA", "sum"),
-        COMP_ATS=("COMP. ATS", "sum"),
-        COMP_ATS_sIVA=("COMP. ATS s/IVA", "sum"),
-    )
-
-    control_cobertura = d.groupby(["ES_BENEFICIARIA", "JURISDICCION", "AMBA"], dropna=False, observed=True).agg(
-        **agg_std, LINEAS=("ID_LINEA", "nunique")
-    ).reset_index()
-
-    # 10. Separación Beneficiarias / No Beneficiarias
-    mask_benef = d["ES_BENEFICIARIA"].eq("SI").to_numpy()
-    df_no_benef = d.loc[~mask_benef].copy()
-    df_final = d.loc[mask_benef].copy()
-    del d
-    gc.collect()
-
-    resumen_compensacion = df_final.groupby(
-        ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA"], dropna=False, observed=True
-    ).agg(**agg_std).reset_index()
-
-    resumen_unicos = df_final.groupby(["PROVINCIA", "GRUPO_TARIFARIO", "AMBA"], dropna=False, observed=True).agg(
-        LINEAS_SILAS_UNICAS=("LINEA_SILAS_DNGFF", "nunique"),
-        ID_LINEAS_UNICAS=("ID_LINEA", "nunique"),
-        RAMALES_UNICOS=("RAMAL", "nunique"),
-        EMPRESAS_UNICAS=("ID_EMPRESA", "nunique"),
-        INTERNOS_UNICOS=("INTERNO", "nunique"),
-        DOMINIOS_UNICOS=("DOMINIO", "nunique"),
-    ).reset_index()
-
-    resumen_energia = df_final[df_final["EN_PARQUE_MOVIL"] == "SI"].groupby(
-        ["ID_LINEA", "LINEA_SILAS_DNGFF", "PROVINCIA", "AMBA", "ENERGIA_DESC"], dropna=False, observed=True
-    ).agg(**agg_std).reset_index()
-
-    resumen_contrato = df_final.groupby(["CONTRATO", "AMBA"], dropna=False, observed=True).agg(
-        RECAUDACION=("RECAUDACION", "sum"),
-        USOS=("CANTIDAD_USOS", "sum"),
-        DESCUENTO_TOTAL_sIVA=("DESCUENTO_TOTAL s/IVA", "sum"),
-        COMP_ITG_sIVA=("COMP. ITG s/IVA", "sum"),
-        COMP_ATS_sIVA=("COMP. ATS s/IVA", "sum"),
-        ATRIBUTO_EN_BASE=("DESCUENTO_ATRIBUTOS", "sum"),
-    ).reset_index()
-
-    resumen_medio_pago = df_final.groupby(
-        ["MEDIOS_DE_PAGO", "PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA"], dropna=False, observed=True
-    ).agg(**agg_std).reset_index()
-
-    claves_tar = ["PROVINCIA", "MUNICIPIO", "GRUPO_TARIFARIO", "AMBA",
-                  "LINEA_SILAS_DNGFF", "ID_LINEA", "RAMAL", "CONTRATO", "TARIFA", "DEBITADO"]
-
-    resumen_tarifario = df_final.groupby(claves_tar, dropna=False, observed=True).agg(
-        USOS=("CANTIDAD_USOS", "sum"),
-        RECAUDACION=("RECAUDACION", "sum"),
-        **{"TOTAL DESC POR INTEGRACION": ("TOTAL DESC POR INTEGRACION", "sum")},
-        DESCUENTO_ATRIBUTOS=("DESCUENTO_ATRIBUTOS", "sum"),
-        DESCUENTO_TOTAL=("DESCUENTO_TOTAL", "sum"),
-    ).reset_index()
-
-    # 12b. Resumen Tarifario Dominio (para Rama A)
-    cols_12b = claves_tar + [
-        "DOMINIO", "TIPO_ENERGIA", "CANTIDAD_USOS", "RECAUDACION",
-        "TOTAL DESC POR INTEGRACION", "DESCUENTO_ATRIBUTOS", "DESCUENTO_TOTAL"
-    ]
-    df_td = df_final[cols_12b].copy()
-    es_gasoil = (df_td["TIPO_ENERGIA"] == 3).fillna(False).to_numpy()
-    df_td["DOMINIO"] = np.where(es_gasoil, "NO", df_td["DOMINIO"])
-    df_td["ENERGIA"] = df_td["TIPO_ENERGIA"]
-
-    resumen_tarifario_dominio = df_td.groupby(claves_tar + ["DOMINIO", "ENERGIA"], dropna=False, observed=True).agg(
-        USOS=("CANTIDAD_USOS", "sum"),
-        RECAUDACION=("RECAUDACION", "sum"),
-        **{"TOTAL DESC POR INTEGRACION": ("TOTAL DESC POR INTEGRACION", "sum")},
-        DESCUENTO_ATRIBUTOS=("DESCUENTO_ATRIBUTOS", "sum"),
-        DESCUENTO_TOTAL=("DESCUENTO_TOTAL", "sum"),
-    ).reset_index()
-    del df_td
-    gc.collect()
-
-    def _listar(s):
-        return ", ".join(str(v) for v in sorted(s.dropna().unique()))
-
-    no_benef_detalle = (
-        df_no_benef.groupby(["ID_LINEA", "ID_EMPRESA"], dropna=False, observed=True)
-        .agg(
-            RAMALES=("RAMAL", _listar),
-            CONTRATOS=("CONTRATO", _listar),
-            RECAUDACION=("RECAUDACION", "sum"),
-            USOS=("CANTIDAD_USOS", "sum"),
-            DESCUENTO_TOTAL_sIVA=("DESCUENTO_TOTAL s/IVA", "sum"),
-            COMP_ITG_sIVA=("COMP. ITG s/IVA", "sum"),
-            COMP_ATS_sIVA=("COMP. ATS s/IVA", "sum"),
-            ATRIBUTO_EN_BASE=("DESCUENTO_ATRIBUTOS", "sum"),
+        nom_ramal = nom_ramal_raw[["IdRamalNS", "TIPO DE SERVICIO FINAL"]].copy().rename(
+            columns={"IdRamalNS": "RAMAL", "TIPO DE SERVICIO FINAL": "TIPO_SERVICIO"}
         )
-        .reset_index()
-        .sort_values("USOS", ascending=False)
-    )
+        nom_ramal["RAMAL"] = pd.to_numeric(nom_ramal["RAMAL"], errors="coerce").astype("Int64")
+        nom_ramal["TIPO_SERVICIO"] = nom_ramal["TIPO_SERVICIO"].astype("string").str.strip().str.upper()
+        nom_ramal = nom_ramal.dropna(subset=["RAMAL"]).drop_duplicates(subset="RAMAL")
 
-    # 14. Contrato 621 (ATS)
-    base_621 = df_final[df_final["CONTRATO"] == 621]
-    resumen_621 = (
-        base_621.groupby(
-            ["JURISDICCION", "PROVINCIA", "MUNICIPIO", "ID_EMPRESA", "RAZON_SOCIAL", "ID_LINEA", "RAMAL"],
-            dropna=False,
-            observed=True,
-        )
-        .agg(
-            **{"MONTO TOTAL COBRADO": ("RECAUDACION", "sum")},
-            **{"CANTIDAD DE TRANSACCIONES": ("CANTIDAD_USOS", "sum")},
-            **{"DESCUENTO TOTAL ITG": ("COMP. ITG", "sum")},
-            **{"DESCUENTO TOTAL ATS": ("COMP. ATS", "sum")},
-            AMBA=("AMBA", "first"),
-        )
-        .reset_index()
-        .rename(columns={"ID_LINEA": "LINEA", "RAZON_SOCIAL": "RAZON SOCIAL"})
-    )
+        pme = pme_raw[["DOMINIO", "ENERGIA"]].copy()
+        pme["DOMINIO"] = pme["DOMINIO"].astype("string").str.strip().str.upper()
+        pme["ENERGIA"] = pd.to_numeric(pme["ENERGIA"], errors="coerce").astype("Int64")
+        pme = pme.dropna(subset=["DOMINIO"]).drop_duplicates(subset="DOMINIO")
 
-    hojas_madre = {
-        "Resumen_Compensacion": resumen_compensacion,
-        "Resumen_Unicos": resumen_unicos,
-        "Resumen_Energia": resumen_energia,
-        "Resumen_Contrato": resumen_contrato,
-        "Resumen_MedioPago": resumen_medio_pago,
-        "Control_Cobertura": control_cobertura,
-        "Resumen_Tarifario": resumen_tarifario,
-        "Resumen_Tarifario_Dominio": resumen_tarifario_dominio,
-        "NoBenef_Detalle": no_benef_detalle,
-    }
+        tipo_energia = tipo_energia_raw[["ENERGIA", "CONCEPTO"]].copy()
+        tipo_energia["ENERGIA"] = pd.to_numeric(tipo_energia["ENERGIA"], errors="coerce").astype("Int64")
+        tipo_energia["CONCEPTO"] = tipo_energia["CONCEPTO"].astype("string").str.strip().str.upper()
+        tipo_energia = tipo_energia.dropna(subset=["ENERGIA"]).drop_duplicates(subset="ENERGIA")
+        del pme_raw, tipo_energia_raw
+        gc.collect()
 
-    kpis_madre = {
-        "filas_benef": len(df_final),
-        "lineas_benef": df_final["ID_LINEA"].nunique(),
-        "usos_benef": df_final["CANTIDAD_USOS"].sum(),
-        "rec_benef": df_final["RECAUDACION"].sum(),
-        "comp_itg_siva": df_final["COMP. ITG s/IVA"].sum(),
-        "comp_ats_siva": df_final["COMP. ATS s/IVA"].sum(),
-        "comp_tot_siva": df_final["COMP. TOTAL s/IVA"].sum(),
-        "filas_nobenef": len(df_no_benef),
-        "usos_nobenef": df_no_benef["CANTIDAD_USOS"].sum(),
-        "dif_rec": (df_final["DIF_RECAUDACION"].abs() > 0.01).sum(),
-        "dif_itg": (df_final["DIF_ITG"].abs() > 0.01).sum(),
-        "dif_ats": (df_final["DIF_ATS"].abs() > 0.01).sum(),
-    }
+        # 3. Abrir DuckDB con límite de memoria para no caer en OOM
+        con = duckdb.connect(ruta_db)
+        con.execute("SET memory_limit = '512MB'")
+        con.execute(f"SET temp_directory = '{tmp_dir}'")
 
-    del df_final, df_no_benef
-    gc.collect()
+        con.register("nom_lineas_df", nom_lineas)
+        con.register("nom_ramal_df", nom_ramal)
+        con.register("pme_df", pme)
+        con.register("tipo_energia_df", tipo_energia)
 
-    return hojas_madre, resumen_621, nom_ramal_raw, kpis_madre
+        # Vista cruda y detección de columnas (trim)
+        con.execute(f"CREATE VIEW raw_src AS {sql_fuente}")
+        cols_raw = [r[0] for r in con.execute("DESCRIBE raw_src").fetchall()]
+        mapa_cols = {c.strip(): c for c in cols_raw}
+
+        def col_num(nombre, default="0.0"):
+            return f'COALESCE(TRY_CAST("{mapa_cols[nombre]}" AS DOUBLE), 0.0)' if nombre in mapa_cols else default
+
+        def col_int(nombre):
+            return f'TRY_CAST("{mapa_cols[nombre]}" AS BIGINT)' if nombre in mapa_cols else "CAST(NULL AS BIGINT)"
+
+        def col_str(nombre):
+            return f'UPPER(TRIM(CAST("{mapa_cols[nombre]}" AS VARCHAR)))' if nombre in mapa_cols else "CAST(NULL AS VARCHAR)"
+
+        rec_expr = col_num("MONTO") if "MONTO" in mapa_cols else col_num("RECAUDACION")
+        tar_expr = col_num("TARIFA") if "TARIFA" in mapa_cols else col_num("TARIFA BASE ITG")
+        grupos_amba_sql = ", ".join(f"'{g}'" for g in GRUPOS_AMBA)
+        contratos_ats_sql = ", ".join(str(c) for c in CONTRATOS_ATS)
+        contratos_est_sql = ", ".join(str(c) for c in CONTRATOS_ESTUDIANTILES)
+
+        # 4. Tabla enriquecida en DuckDB (streaming/disco, sin cargar todo en Pandas)
+        con.execute(f"""
+            CREATE TABLE d AS
+            SELECT
+                {col_int("ID_EMPRESA")} AS ID_EMPRESA,
+                {col_int("ID_LINEA")} AS ID_LINEA,
+                {col_int("INTERNO")} AS INTERNO,
+                {col_int("RAMAL")} AS RAMAL,
+                {col_str("DOMINIO")} AS DOMINIO,
+                {col_str("MK")} AS MK,
+                {tar_expr} AS TARIFA,
+                {col_num("DEBITADO")} AS DEBITADO,
+                {col_int("CONTRATO")} AS CONTRATO,
+                {col_str("VIAJE INTEGRADO")} AS "VIAJE INTEGRADO",
+                {col_num("DESCUENTO X INTEGRACION")} AS "DESCUENTO X INTEGRACION",
+                {col_num("CANTIDAD_USOS")} AS CANTIDAD_USOS,
+                {rec_expr} AS RECAUDACION,
+                {col_num("TOTAL DESC POR INTEGRACION")} AS "TOTAL DESC POR INTEGRACION",
+                {col_num("DESCUENTO_TOTAL")} AS DESCUENTO_TOTAL,
+                {col_num("DESCUENTO_ATRIBUTOS")} AS DESCUENTO_ATRIBUTOS,
+                {col_str("MEDIOS_DE_PAGO")} AS MEDIOS_DE_PAGO,
+
+                COALESCE(nl.JURISDICCION, '{SIN_DATO}') AS JURISDICCION,
+                COALESCE(nl.PROVINCIA, '{SIN_DATO}') AS PROVINCIA,
+                COALESCE(nl.MUNICIPIO, '{SIN_DATO}') AS MUNICIPIO,
+                COALESCE(nl.DEPARTAMENTO, '{SIN_DATO}') AS DEPARTAMENTO,
+                COALESCE(nl.GRUPO_TARIFARIO, '{SIN_DATO}') AS GRUPO_TARIFARIO,
+                COALESCE(nl.RAZON_SOCIAL, '{SIN_DATO}') AS RAZON_SOCIAL,
+                COALESCE(nl.LINEA_SILAS_DNGFF, '{SIN_DATO}') AS LINEA_SILAS_DNGFF,
+                COALESCE(nr.TIPO_SERVICIO, '{SIN_DATO}') AS TIPO_SERVICIO,
+
+                CASE WHEN nl.GRUPO_TARIFARIO IS NOT NULL THEN 'SI' ELSE 'NO' END AS ES_BENEFICIARIA,
+                CASE
+                    WHEN UPPER(TRIM(nl.GRUPO_TARIFARIO)) IN ({grupos_amba_sql}) THEN 'SI'
+                    WHEN UPPER(TRIM(nl.GRUPO_TARIFARIO)) = '{GRUPO_INP}' THEN 'AMBA - INP'
+                    ELSE 'NO'
+                END AS AMBA,
+                CASE WHEN pm.ENERGIA IS NOT NULL THEN 'SI' ELSE 'NO' END AS EN_PARQUE_MOVIL,
+                COALESCE(pm.ENERGIA, {ENERGIA_DEFECTO}) AS TIPO_ENERGIA,
+                te.CONCEPTO AS ENERGIA_DESC,
+
+                CASE WHEN {col_int("CONTRATO")} IN ({contratos_ats_sql}) THEN 1 ELSE 0 END AS _ES_ATS,
+                CASE WHEN {col_int("CONTRATO")} IN ({contratos_est_sql}) THEN 1 ELSE 0 END AS _ES_EST,
+
+                {col_num("TOTAL DESC POR INTEGRACION")} AS "COMP. ITG",
+                {col_num("TOTAL DESC POR INTEGRACION")} / {iva} AS "COMP. ITG s/IVA",
+                CASE WHEN {col_int("CONTRATO")} IN ({contratos_ats_sql}) THEN {col_num("DESCUENTO_ATRIBUTOS")} ELSE 0.0 END AS "COMP. ATS",
+                (CASE WHEN {col_int("CONTRATO")} IN ({contratos_ats_sql}) THEN {col_num("DESCUENTO_ATRIBUTOS")} ELSE 0.0 END) / {iva} AS "COMP. ATS s/IVA",
+                {col_num("DESCUENTO_TOTAL")} / {iva} AS "DESCUENTO_TOTAL s/IVA"
+            FROM raw_src r
+            LEFT JOIN nom_lineas_df nl ON {col_int("ID_LINEA")} = nl.ID_LINEA
+            LEFT JOIN nom_ramal_df nr ON {col_int("RAMAL")} = nr.RAMAL
+            LEFT JOIN pme_df pm ON {col_str("DOMINIO")} = pm.DOMINIO
+            LEFT JOIN tipo_energia_df te ON COALESCE(pm.ENERGIA, {ENERGIA_DEFECTO}) = te.ENERGIA
+        """)
+
+        del nom_lineas, nom_ramal, pme, tipo_energia
+        gc.collect()
+
+        # 5. Aggregations directas en SQL -> solo bajan a Pandas los resúmenes livianos
+        agg_std = """
+            SUM(RECAUDACION) AS RECAUDACION,
+            SUM(CANTIDAD_USOS) AS USOS,
+            SUM(DESCUENTO_TOTAL) AS DESCUENTO_TOTAL,
+            SUM("DESCUENTO_TOTAL s/IVA") AS DESCUENTO_TOTAL_sIVA,
+            SUM("COMP. ITG") AS COMP_ITG,
+            SUM("COMP. ITG s/IVA") AS COMP_ITG_sIVA,
+            SUM("COMP. ATS") AS COMP_ATS,
+            SUM("COMP. ATS s/IVA") AS COMP_ATS_sIVA
+        """
+
+        control_cobertura = con.execute(f"""
+            SELECT ES_BENEFICIARIA, JURISDICCION, AMBA, {agg_std}, COUNT(DISTINCT ID_LINEA) AS LINEAS
+            FROM d
+            GROUP BY ES_BENEFICIARIA, JURISDICCION, AMBA
+        """).df()
+
+        resumen_compensacion = con.execute(f"""
+            SELECT JURISDICCION, PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA, {agg_std}
+            FROM d WHERE ES_BENEFICIARIA = 'SI'
+            GROUP BY JURISDICCION, PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA
+        """).df()
+
+        resumen_unicos = con.execute("""
+            SELECT PROVINCIA, GRUPO_TARIFARIO, AMBA,
+                   COUNT(DISTINCT LINEA_SILAS_DNGFF) AS LINEAS_SILAS_UNICAS,
+                   COUNT(DISTINCT ID_LINEA) AS ID_LINEAS_UNICAS,
+                   COUNT(DISTINCT RAMAL) AS RAMALES_UNICOS,
+                   COUNT(DISTINCT ID_EMPRESA) AS EMPRESAS_UNICAS,
+                   COUNT(DISTINCT INTERNO) AS INTERNOS_UNICOS,
+                   COUNT(DISTINCT DOMINIO) AS DOMINIOS_UNICOS
+            FROM d WHERE ES_BENEFICIARIA = 'SI'
+            GROUP BY PROVINCIA, GRUPO_TARIFARIO, AMBA
+        """).df()
+
+        resumen_energia = con.execute(f"""
+            SELECT ID_LINEA, LINEA_SILAS_DNGFF, PROVINCIA, AMBA, ENERGIA_DESC, {agg_std}
+            FROM d WHERE ES_BENEFICIARIA = 'SI' AND EN_PARQUE_MOVIL = 'SI'
+            GROUP BY ID_LINEA, LINEA_SILAS_DNGFF, PROVINCIA, AMBA, ENERGIA_DESC
+        """).df()
+
+        resumen_contrato = con.execute("""
+            SELECT CONTRATO, AMBA,
+                   SUM(RECAUDACION) AS RECAUDACION,
+                   SUM(CANTIDAD_USOS) AS USOS,
+                   SUM("DESCUENTO_TOTAL s/IVA") AS DESCUENTO_TOTAL_sIVA,
+                   SUM("COMP. ITG s/IVA") AS COMP_ITG_sIVA,
+                   SUM("COMP. ATS s/IVA") AS COMP_ATS_sIVA,
+                   SUM(DESCUENTO_ATRIBUTOS) AS ATRIBUTO_EN_BASE
+            FROM d WHERE ES_BENEFICIARIA = 'SI'
+            GROUP BY CONTRATO, AMBA
+        """).df()
+
+        resumen_medio_pago = con.execute(f"""
+            SELECT MEDIOS_DE_PAGO, PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA, {agg_std}
+            FROM d WHERE ES_BENEFICIARIA = 'SI'
+            GROUP BY MEDIOS_DE_PAGO, PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA
+        """).df()
+
+        resumen_tarifario = con.execute("""
+            SELECT PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA,
+                   LINEA_SILAS_DNGFF, ID_LINEA, RAMAL, CONTRATO, TARIFA, DEBITADO,
+                   SUM(CANTIDAD_USOS) AS USOS,
+                   SUM(RECAUDACION) AS RECAUDACION,
+                   SUM("TOTAL DESC POR INTEGRACION") AS "TOTAL DESC POR INTEGRACION",
+                   SUM(DESCUENTO_ATRIBUTOS) AS DESCUENTO_ATRIBUTOS,
+                   SUM(DESCUENTO_TOTAL) AS DESCUENTO_TOTAL
+            FROM d WHERE ES_BENEFICIARIA = 'SI'
+            GROUP BY PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA,
+                     LINEA_SILAS_DNGFF, ID_LINEA, RAMAL, CONTRATO, TARIFA, DEBITADO
+        """).df()
+
+        resumen_tarifario_dominio = con.execute("""
+            SELECT PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA,
+                   LINEA_SILAS_DNGFF, ID_LINEA, RAMAL, CONTRATO, TARIFA, DEBITADO,
+                   CASE WHEN TIPO_ENERGIA = 3 THEN 'NO' ELSE DOMINIO END AS DOMINIO,
+                   TIPO_ENERGIA AS ENERGIA,
+                   SUM(CANTIDAD_USOS) AS USOS,
+                   SUM(RECAUDACION) AS RECAUDACION,
+                   SUM("TOTAL DESC POR INTEGRACION") AS "TOTAL DESC POR INTEGRACION",
+                   SUM(DESCUENTO_ATRIBUTOS) AS DESCUENTO_ATRIBUTOS,
+                   SUM(DESCUENTO_TOTAL) AS DESCUENTO_TOTAL
+            FROM d WHERE ES_BENEFICIARIA = 'SI'
+            GROUP BY PROVINCIA, MUNICIPIO, GRUPO_TARIFARIO, AMBA,
+                     LINEA_SILAS_DNGFF, ID_LINEA, RAMAL, CONTRATO, TARIFA, DEBITADO,
+                     CASE WHEN TIPO_ENERGIA = 3 THEN 'NO' ELSE DOMINIO END, TIPO_ENERGIA
+        """).df()
+
+        no_benef_detalle = con.execute("""
+            SELECT ID_LINEA, ID_EMPRESA,
+                   string_agg(DISTINCT CAST(RAMAL AS VARCHAR), ', ' ORDER BY CAST(RAMAL AS VARCHAR)) AS RAMALES,
+                   string_agg(DISTINCT CAST(CONTRATO AS VARCHAR), ', ' ORDER BY CAST(CONTRATO AS VARCHAR)) AS CONTRATOS,
+                   SUM(RECAUDACION) AS RECAUDACION,
+                   SUM(CANTIDAD_USOS) AS USOS,
+                   SUM("DESCUENTO_TOTAL s/IVA") AS DESCUENTO_TOTAL_sIVA,
+                   SUM("COMP. ITG s/IVA") AS COMP_ITG_sIVA,
+                   SUM("COMP. ATS s/IVA") AS COMP_ATS_sIVA,
+                   SUM(DESCUENTO_ATRIBUTOS) AS ATRIBUTO_EN_BASE
+            FROM d WHERE ES_BENEFICIARIA = 'NO'
+            GROUP BY ID_LINEA, ID_EMPRESA
+            ORDER BY USOS DESC
+        """).df()
+
+        resumen_621 = con.execute("""
+            SELECT JURISDICCION, PROVINCIA, MUNICIPIO, ID_EMPRESA,
+                   RAZON_SOCIAL AS "RAZON SOCIAL",
+                   ID_LINEA AS LINEA,
+                   RAMAL,
+                   SUM(RECAUDACION) AS "MONTO TOTAL COBRADO",
+                   SUM(CANTIDAD_USOS) AS "CANTIDAD DE TRANSACCIONES",
+                   SUM("COMP. ITG") AS "DESCUENTO TOTAL ITG",
+                   SUM("COMP. ATS") AS "DESCUENTO TOTAL ATS",
+                   FIRST(AMBA) AS AMBA
+            FROM d WHERE ES_BENEFICIARIA = 'SI' AND CONTRATO = 621
+            GROUP BY JURISDICCION, PROVINCIA, MUNICIPIO, ID_EMPRESA, RAZON_SOCIAL, ID_LINEA, RAMAL
+        """).df()
+
+        kpi_row = con.execute("""
+            SELECT
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' THEN 1 ELSE 0 END),
+                COUNT(DISTINCT CASE WHEN ES_BENEFICIARIA = 'SI' THEN ID_LINEA END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' THEN CANTIDAD_USOS ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' THEN RECAUDACION ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' THEN "COMP. ITG s/IVA" ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' THEN "COMP. ATS s/IVA" ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' THEN "COMP. ITG s/IVA" + "COMP. ATS s/IVA" ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'NO' THEN 1 ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'NO' THEN CANTIDAD_USOS ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' AND ABS(ROUND((DEBITADO * CANTIDAD_USOS) - RECAUDACION, 2)) > 0.01 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' AND ABS(ROUND(("DESCUENTO X INTEGRACION" * CANTIDAD_USOS) - "COMP. ITG", 2)) > 0.01 THEN 1 ELSE 0 END),
+                SUM(CASE WHEN ES_BENEFICIARIA = 'SI' AND ABS(ROUND(
+                    (CASE WHEN _ES_ATS = 1 THEN (TARIFA - DEBITADO - "DESCUENTO X INTEGRACION") * CANTIDAD_USOS ELSE 0.0 END) - "COMP. ATS", 2
+                )) > 0.01 THEN 1 ELSE 0 END)
+            FROM d
+        """).fetchone()
+
+        hojas_madre = {
+            "Resumen_Compensacion": resumen_compensacion,
+            "Resumen_Unicos": resumen_unicos,
+            "Resumen_Energia": resumen_energia,
+            "Resumen_Contrato": resumen_contrato,
+            "Resumen_MedioPago": resumen_medio_pago,
+            "Control_Cobertura": control_cobertura,
+            "Resumen_Tarifario": resumen_tarifario,
+            "Resumen_Tarifario_Dominio": resumen_tarifario_dominio,
+            "NoBenef_Detalle": no_benef_detalle,
+        }
+
+        kpis_madre = {
+            "filas_benef": int(kpi_row[0] or 0),
+            "lineas_benef": int(kpi_row[1] or 0),
+            "usos_benef": float(kpi_row[2] or 0),
+            "rec_benef": float(kpi_row[3] or 0),
+            "comp_itg_siva": float(kpi_row[4] or 0),
+            "comp_ats_siva": float(kpi_row[5] or 0),
+            "comp_tot_siva": float(kpi_row[6] or 0),
+            "filas_nobenef": int(kpi_row[7] or 0),
+            "usos_nobenef": float(kpi_row[8] or 0),
+            "dif_rec": int(kpi_row[9] or 0),
+            "dif_itg": int(kpi_row[10] or 0),
+            "dif_ats": int(kpi_row[11] or 0),
+        }
+
+        return hojas_madre, resumen_621, nom_ramal_raw, kpis_madre
+
+    finally:
+        if con is not None:
+            con.close()
+        import shutil
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        gc.collect()
 
 
 def _ejecutar_cruce_621(resumen_621, f_nnss_621, iva):
