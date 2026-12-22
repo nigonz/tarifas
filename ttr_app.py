@@ -463,6 +463,14 @@ CACHE_DIR = "cache_local"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 
+def _preparar_para_parquet(df: pd.DataFrame) -> pd.DataFrame:
+    """Convierte columnas object mixtas a string para evitar errores de PyArrow al guardar Parquet."""
+    df_out = df.copy()
+    for col in df_out.select_dtypes(include=["object"]).columns:
+        df_out[col] = df_out[col].where(df_out[col].isna(), df_out[col].astype(str))
+    return df_out
+
+
 def _guardar_checkpoint():
     """Guarda en disco el estado de M1 y M2 para sobrevivir a reinicios de PowerShell."""
     try:
@@ -482,7 +490,9 @@ def _guardar_checkpoint():
             for key in ["df_dggi_dom", "df_dggi_tar", "nom_gt", "nom_ts", "tarifas_ns"]:
                 df = st.session_state.get(key)
                 if df is not None and isinstance(df, pd.DataFrame):
-                    df.to_parquet(os.path.join(CACHE_DIR, f"{key}.parquet"), index=False)
+                    _preparar_para_parquet(df).to_parquet(
+                        os.path.join(CACHE_DIR, f"{key}.parquet"), index=False
+                    )
         return True
     except Exception as e:
         st.sidebar.error(f"Error al guardar checkpoint: {e}")
