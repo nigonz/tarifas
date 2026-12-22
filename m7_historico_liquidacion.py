@@ -1,9 +1,23 @@
+import gc
 import io
 import os
+import tempfile
 import pandas as pd
 import streamlit as st
 
-HIST_DIR = r"C:\Users\Nigonz\ttr_data"
+
+def _resolver_dir_historico() -> str:
+    base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ttr_data")
+    try:
+        os.makedirs(base_dir, exist_ok=True)
+        return base_dir
+    except OSError:
+        fallback = os.path.join(tempfile.gettempdir(), "ttr_data")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+HIST_DIR = _resolver_dir_historico()
 HIST_LIQ_PATH = os.path.join(HIST_DIR, "historico_liquidacion.parquet")
 
 MESES_ABREV = {
@@ -34,6 +48,26 @@ ORDEN_COLUMNAS = [
     "BE",
 ]
 
+COLS_TEXTO = [
+    "CONCATATS",
+    "CONCATLIQUIDAC",
+    "Mes TS Sin IVA",
+    "Mes Liquidacion",
+    "Provincia",
+    "Municipio",
+    "CUIT",
+    "Razon Social",
+    "LINEA SILAS",
+    "LINEA NNSS",
+    "GT",
+]
+
+COLS_ENTEROS = [
+    "Año TS Sin IVA",
+    "PERIODO",
+    "Año Liquidacion",
+]
+
 COLS_NUMERICAS = [
     "Cantidad de Boletos",
     "Recaudación s/ IVA",
@@ -44,7 +78,51 @@ COLS_NUMERICAS = [
 ]
 
 
-def _cargar_base():
+def _preparar_para_parquet(df: pd.DataFrame) -> pd.DataFrame:
+    """Convierte columnas object mixtas a string para evitar errores de PyArrow al guardar Parquet."""
+    df_out = df.copy()
+    for col in df_out.select_dtypes(include=["object"]).columns:
+        df_out[col] = df_out[col].where(df_out[col].isna(), df_out[col].astype(str))
+    return df_out
+
+
+def _limpiar_texto_serie(s: pd.Series) -> pd.Series:
+    return (
+        s.fillna("")
+        .astype(str)
+        .str.strip()
+        .replace({"nan": "", "NaN": "", "None": "", "<NA>": ""})
+    )
+
+
+def _normalizar_concat_ats(valor: str) -> str:
+    """Normaliza '01-2026' -> '1-2026' para coincidir con el formato de Base_Usos_Reca."""
+    texto = str(valor).strip()
+    if "-" in texto:
+        partes = texto.split("-", 1)
+        if partes[0].isdigit() and partes[1].isdigit():
+            return f"{int(partes[0])}-{int(partes[1])}"
+    return texto
+
+
+def _df_a_parquet_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    _preparar_para_parquet(df).to_parquet(buf, engine="pyarrow", index=False)
+    return buf.getvalue()
+
+
+def _df_a_excel_bytes_liviano(df: pd.DataFrame, sheet_name: str = "Base_Usos_Reca") -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(
+        buf,
+        engine="xlsxwriter",
+        engine_kwargs={"options": {"constant_memory": True}},
+    ) as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return buf.getvalue()
+
+
+def _cargar_base() -> pd.DataFrame:
     if os.path.exists(HIST_LIQ_PATH):
         return pd.read_parquet(HIST_LIQ_PATH)
     return pd.DataFrame(columns=ORDEN_COLUMNAS)
@@ -52,32 +130,37 @@ def _cargar_base():
 
 def _guardar_base(df: pd.DataFrame):
     os.makedirs(HIST_DIR, exist_ok=True)
-    df.to_parquet(HIST_LIQ_PATH, index=False)
+    _preparar_para_parquet(df).to_parquet(HIST_LIQ_PATH, engine="pyarrow", index=False)
 
 
 def _normalizar_excel_historico(df_raw: pd.DataFrame) -> pd.DataFrame:
     df = df_raw.copy()
     df.columns = [str(c).strip() for c in df.columns]
 
-    # Asegura que existan las 20 columnas esperadas
     for col in ORDEN_COLUMNAS:
         if col not in df.columns:
-            df[col] = 0.0 if col in COLS_NUMERICAS else ""
+            df[col] = 0.0 if col in COLS_NUMERICAS else (0 if col in COLS_ENTEROS else "")
 
     for col in COLS_NUMERICAS:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
 
-    for col in ["Año TS Sin IVA", "PERIODO", "Año Liquidacion"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
+    for col in COLS_ENTEROS:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype("int64")
 
-    for col in ["CONCATATS", "CONCATLIQUIDAC", "Mes TS Sin IVA", "Mes Liquidacion",
-                "Provincia", "Municipio", "CUIT", "Razon Social", "LINEA SILAS", "LINEA NNSS", "GT"]:
-        df[col] = df[col].astype("string").str.strip().fillna("")
+    for col in COLS_TEXTO:
+        df[col] = _limpiar_texto_serie(df[col])
 
+    df["CONCATATS"] = df["CONCATATS"].map(_normalizar_concat_ats)
     return df[ORDEN_COLUMNAS]
 
 
-def _construir_periodo_desde_m4(agrupado_be: pd.DataFrame, nom_gt: pd.DataFrame, cfg: dict, anio_liq: int, mes_liq_num: int) -> pd.DataFrame:
+def _construir_periodo_desde_m4(
+    agrupado_be: pd.DataFrame,
+    nom_gt: pd.DataFrame,
+    cfg: dict,
+    anio_liq: int,
+    mes_liq_num: int,
+) -> pd.DataFrame:
     iva = float(cfg["IVA"])
     anio_ts = int(cfg["ANIO"])
     mes_archivo = str(cfg["MES_ARCHIVO"])  # formato MMAAAA
@@ -85,7 +168,8 @@ def _construir_periodo_desde_m4(agrupado_be: pd.DataFrame, nom_gt: pd.DataFrame,
     mes_ts_abrev = MESES_ABREV.get(mes_ts_num, cfg["MES_NOMBRE"][:3].upper())
     mes_liq_abrev = MESES_ABREV.get(mes_liq_num, "ENE")
 
-    concat_ats = f"{mes_ts_num:02d}-{anio_ts}"
+    # Formato M-AAAA (ej: 1-2026) igual que en Base_Usos_Reca
+    concat_ats = f"{mes_ts_num}-{anio_ts}"
     concat_liq = f"{anio_liq}{mes_liq_abrev}"
 
     base = agrupado_be.copy()
@@ -104,13 +188,13 @@ def _construir_periodo_desde_m4(agrupado_be: pd.DataFrame, nom_gt: pd.DataFrame,
         "PERIODO": mes_ts_num,
         "Año Liquidacion": int(anio_liq),
         "Mes Liquidacion": mes_liq_abrev,
-        "Provincia": merged["PROVINCIA"].astype("string").fillna(""),
-        "Municipio": merged["MUNICIPIO"].astype("string").fillna(""),
-        "CUIT": merged["CUIT CON GUION"].astype("string").fillna(""),
-        "Razon Social": merged["RAZON_SOCIAL"].astype("string").fillna(""),
-        "LINEA SILAS": merged["Linea SILAS DNGFF"].astype("string").fillna(""),
-        "LINEA NNSS": merged["ID_LINEA"].fillna(0).astype(int).astype(str),
-        "GT": merged["GT"].astype("string").fillna(""),
+        "Provincia": _limpiar_texto_serie(merged["PROVINCIA"]),
+        "Municipio": _limpiar_texto_serie(merged["MUNICIPIO"]),
+        "CUIT": _limpiar_texto_serie(merged["CUIT CON GUION"]),
+        "Razon Social": _limpiar_texto_serie(merged["RAZON_SOCIAL"]),
+        "LINEA SILAS": _limpiar_texto_serie(merged["Linea SILAS DNGFF"]),
+        "LINEA NNSS": merged["ID_LINEA"].fillna(0).astype("int64").astype(str),
+        "GT": _limpiar_texto_serie(merged["GT"]),
         "Cantidad de Boletos": pd.to_numeric(merged["CANTIDAD_USOS"], errors="coerce").fillna(0.0).round(2),
         "Recaudación s/ IVA": (pd.to_numeric(merged["MONTO"], errors="coerce").fillna(0.0) / iva).round(2),
         "Recaudación c/ IVA": pd.to_numeric(merged["MONTO"], errors="coerce").fillna(0.0).round(2),
@@ -126,7 +210,7 @@ def render():
     st.subheader("7. Histórico Consolidado de Liquidación por Línea (20 columnas)")
     st.caption(
         "Mantiene tu histórico consolidado (`CONCATATS`, `CONCATLIQUIDAC`, `ATS`, `BI`, `BE`, `Recaudación`) "
-        "en formato Parquet local y permite anexar cada nuevo mes directo desde el **Módulo 4**."
+        "en formato Parquet y permite anexar cada nuevo mes directo desde el **Módulo 4**."
     )
 
     df_hist = _cargar_base()
@@ -136,13 +220,16 @@ def render():
         f_hist = st.file_uploader("Subí tu Excel histórico actual (20 columnas)", type=["xlsx"], key="up_hist_liq")
         if f_hist is not None:
             xls = pd.ExcelFile(f_hist, engine="openpyxl")
-            hoja = st.selectbox("Hoja a importar:", xls.sheet_names, key="sel_hoja_hist_liq")
+            idx_default = xls.sheet_names.index("Base_Usos_Reca") if "Base_Usos_Reca" in xls.sheet_names else 0
+            hoja = st.selectbox("Hoja a importar:", xls.sheet_names, index=idx_default, key="sel_hoja_hist_liq")
             if st.button("💾 Importar Excel como base histórica", width="stretch"):
                 with st.spinner("Leyendo y normalizando base histórica..."):
                     df_raw = pd.read_excel(xls, sheet_name=hoja)
                     df_norm = _normalizar_excel_historico(df_raw)
                     _guardar_base(df_norm)
-                    st.success(f"✅ Base importada: {len(df_norm):,} filas guardadas en `{HIST_LIQ_PATH}`.".replace(",", "."))
+                    st.session_state.pop("m7_excel_historico", None)
+                    gc.collect()
+                    st.success(f"✅ Base importada: {len(df_norm):,} filas guardadas.".replace(",", "."))
                     st.rerun()
 
     # --- 2. ANEXAR NUEVO PERÍODO DESDE M4 ---
@@ -176,35 +263,61 @@ def render():
                 )
                 clave_ats = df_nuevo["CONCATATS"].iloc[0]
                 if not df_hist.empty:
-                    # Evita duplicados reemplazando solo el período que se está cargando
-                    df_sin_actual = df_hist[df_hist["CONCATATS"] != clave_ats]
+                    concat_norm = df_hist["CONCATATS"].map(_normalizar_concat_ats)
+                    df_sin_actual = df_hist[concat_norm != clave_ats]
                     df_comb = pd.concat([df_sin_actual, df_nuevo], ignore_index=True)
                 else:
                     df_comb = df_nuevo
 
                 _guardar_base(df_comb)
+                st.session_state.pop("m7_excel_historico", None)
+                gc.collect()
                 st.success(f"✅ Período **{clave_ats}** anexado/actualizado ({len(df_nuevo)} líneas).")
                 st.rerun()
 
-    # --- 3. VISTA PREVIA Y DESCARGA ---
+    # --- 3. VISTA PREVIA Y DESCARGAS ---
     if not df_hist.empty:
         st.divider()
-        periodos = sorted(df_hist["CONCATATS"].dropna().unique().tolist())
+        periodos = sorted(df_hist["CONCATATS"].dropna().astype(str).unique().tolist())
         m1, m2, m3 = st.columns(3)
         m1.metric("Filas totales en histórico", f"{len(df_hist):,}".replace(",", "."))
         m2.metric("Períodos distintos (CONCATATS)", len(periodos))
         m3.metric("Último período", periodos[-1] if periodos else "-")
 
-        filtro_per = st.multiselect("Filtrar períodos para vista previa:", periodos, default=periodos[-1:] if periodos else [])
+        filtro_per = st.multiselect(
+            "Filtrar períodos para vista previa:",
+            periodos,
+            default=periodos[-1:] if periodos else [],
+        )
         df_ver = df_hist[df_hist["CONCATATS"].isin(filtro_per)] if filtro_per else df_hist
         st.dataframe(df_ver.head(200), width="stretch", hide_index=True)
 
-        buf = io.BytesIO()
-        df_hist.to_excel(buf, index=False, engine="openpyxl")
+        st.markdown("#### 📥 Descargas del Histórico de Liquidación")
         st.download_button(
-            label="⬇️ Descargar Histórico Consolidado (.xlsx)",
-            data=buf.getvalue(),
-            file_name="Historico_Liquidacion_Consolidado.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            label="⬇️ Descargar historico_liquidacion.parquet",
+            data=_df_a_parquet_bytes(df_hist),
+            file_name="historico_liquidacion.parquet",
+            mime="application/octet-stream",
             width="stretch",
         )
+
+        with st.expander("🧾 Convertir Histórico a Excel (.xlsx) — Bajo demanda"):
+            st.caption(
+                "El Excel se genera únicamente cuando hacés clic en el botón "
+                "(usando xlsxwriter en modo constant_memory para no saturar la RAM en Streamlit Cloud)."
+            )
+            if st.button("⚙️ Generar Excel consolidado (.xlsx)", key="btn_gen_xls_m7", width="stretch"):
+                with st.spinner("Generando Excel consolidado..."):
+                    st.session_state["m7_excel_historico"] = _df_a_excel_bytes_liviano(
+                        df_hist, sheet_name="Base_Usos_Reca"
+                    )
+                    gc.collect()
+
+            if st.session_state.get("m7_excel_historico") is not None:
+                st.download_button(
+                    label="⬇️ Descargar Historico_Liquidacion_Consolidado.xlsx",
+                    data=st.session_state["m7_excel_historico"],
+                    file_name="Historico_Liquidacion_Consolidado.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    width="stretch",
+                )
