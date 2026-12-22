@@ -1,3 +1,4 @@
+import gc
 import io
 import numpy as np
 import pandas as pd
@@ -16,6 +17,23 @@ fmt_ars = lambda x: f"$ {x:,.2f}".replace(",", "X").replace(".", ",").replace("X
 @st.cache_data(show_spinner="Leyendo planilla de resoluciones...")
 def _leer_excel_cacheado(file_bytes: bytes, sheet_name: str) -> pd.DataFrame:
     return pd.read_excel(io.BytesIO(file_bytes), sheet_name=sheet_name, engine="openpyxl")
+
+
+def _df_a_parquet_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    df.to_parquet(buf, engine="pyarrow", index=False)
+    return buf.getvalue()
+
+
+def _df_a_excel_bytes_liviano(df: pd.DataFrame, sheet_name: str = "Macheo_TTR") -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(
+        buf,
+        engine="xlsxwriter",
+        engine_kwargs={"options": {"constant_memory": True}},
+    ) as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return buf.getvalue()
 
 
 def _ejecutar_matcheo_ttr(df_dggi_dom, nom_ts, nom_gt, ttr_reso, ttr_sgii, dicc_ttr, cfg):
@@ -382,6 +400,9 @@ def render():
                 )
                 st.session_state["df_ttr_procesado"] = df_macheo
                 st.session_state["df_web_procesado"] = df_web
+                # Resetea el Excel bajo demanda cuando hay una nueva corrida
+                st.session_state.pop("m3_excel_depurado", None)
+
                 COLS_UTILES_M3 = [
                     "LINEA_SILAS_DNGFF", "ID_LINEA", "RAMAL", "PROVINCIA",
                     "MUNICIPIO", "GRUPO_TARIFARIO", "DOMINIO", "ENERGIA",
@@ -393,12 +414,13 @@ def render():
                     "TARIFA BASE ITG TRSUBE_FINAL_NL", "Recaudacion_TRSUBE",
                     "Recaudacion_TRSUBE_NL", "CONCAT_MACHEO2", "CONCAT_MACHEO3",
                 ]
-            cols_existentes = [c for c in COLS_UTILES_M3 if c in df_macheo.columns]
-            st.session_state["df_ttr_depurado"] = df_macheo[cols_existentes].copy()
+                cols_existentes = [c for c in COLS_UTILES_M3 if c in df_macheo.columns]
+                st.session_state["df_ttr_depurado"] = df_macheo[cols_existentes].copy()
+                gc.collect()
         except Exception as e:
             st.error(f"❌ Error en el matcheo TTR: {e}")
 
-    if st.session_state["df_ttr_procesado"] is not None:
+    if st.session_state.get("df_ttr_procesado") is not None:
         df_m = st.session_state["df_ttr_procesado"]
         df_w = st.session_state["df_web_procesado"]
         cfg = st.session_state["cfg"]
@@ -471,12 +493,6 @@ def render():
 
         st.markdown("#### 🛡️ Controles de Auditoría TTR & Planilla Web")
         c1, c2 = st.columns(2)
-
-        usos_sn = df_m.loc[df_m["sin_nominalizar"] == 1, "USOS"].sum()
-        usos_tv = df_m.loc[df_m["FILTRO_1"] == 1, "USOS"].sum()
-        nulos_cuit = df_w["CUIT"].isna().sum()
-        ener_desconocida = (~pd.to_numeric(df_m["ENERGIA"], errors="coerce").isin([1, 2, 3])).sum()
-
         c1.metric("Registros Planilla Web", fmt_int(len(df_w)))
         c2.metric("Cantidad de Usos", fmt_int(df_w["CantidadBoletos"].sum()))
 
@@ -515,6 +531,7 @@ def render():
         df_m.drop(columns=["_usos_sin_match"], inplace=True, errors="ignore")
 
         st.divider()
+        st.markdown("#### 📥 Descargas")
         d1, d2 = st.columns(2)
         with d1:
             buf_web = io.BytesIO()
@@ -527,12 +544,33 @@ def render():
                 width="stretch",
             )
         with d2:
-            buf_mac = io.BytesIO()
-            df_m.to_excel(buf_mac, index=False, engine="openpyxl")
+            df_dep = st.session_state.get("df_ttr_depurado", df_m)
+            pq_bytes = _df_a_parquet_bytes(df_dep)
             st.download_button(
-                label=f"⬇️ Descargar macheo_ttr_{cfg['MES_ETIQUETA']}.xlsx",
-                data=buf_mac.getvalue(),
-                file_name=f"macheo_ttr_{cfg['MES_ETIQUETA']}.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                label=f"⬇️ Descargar macheo_ttr_{cfg['MES_ETIQUETA']}.parquet",
+                data=pq_bytes,
+                file_name=f"macheo_ttr_{cfg['MES_ETIQUETA']}.parquet",
+                mime="application/octet-stream",
                 width="stretch",
             )
+
+        # Conversión bajo demanda Parquet/Depurado -> Excel liviano (no corre al cargar la página)
+        with st.expander("🧾 Convertir Macheo TTR a Excel (.xlsx) — Bajo demanda"):
+            st.caption(
+                "Para evitar caídas de memoria en Streamlit Cloud, el Excel se genera únicamente "
+                "cuando hacés clic en el botón (usando solo las columnas útiles con xlsxwriter en modo liviano)."
+            )
+            if st.button("⚙️ Generar Excel macheo_ttr (.xlsx)", key="btn_gen_xls_m3", width="stretch"):
+                with st.spinner("Generando Excel liviano de macheo_ttr..."):
+                    df_dep = st.session_state.get("df_ttr_depurado", df_m)
+                    st.session_state["m3_excel_depurado"] = _df_a_excel_bytes_liviano(df_dep, sheet_name="Macheo_TTR")
+                    gc.collect()
+
+            if st.session_state.get("m3_excel_depurado") is not None:
+                st.download_button(
+                    label=f"⬇️ Descargar macheo_ttr_{cfg['MES_ETIQUETA']}.xlsx",
+                    data=st.session_state["m3_excel_depurado"],
+                    file_name=f"macheo_ttr_{cfg['MES_ETIQUETA']}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    width="stretch",
+                )
