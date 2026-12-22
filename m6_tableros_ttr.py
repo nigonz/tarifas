@@ -477,4 +477,54 @@ def render():
             key="m6_evo_grupo_usos",
         )
         evo_usos = evo if grupo_usos == "Todos" else evo[evo["Grupo Tarifario"] == grupo_usos].copy()
-        evo_usos["texto_usos"] = evo_usos["Usos"].map(lambda v: _formatear_compacto(v, es_
+        evo_usos["texto_usos"] = evo_usos["Usos"].map(lambda v: _formatear_compacto(v, es_plata=False))
+
+        fig_usos = px.bar(
+            evo_usos,
+            x="Período",
+            y="Usos",
+            color="Grupo Tarifario",
+            barmode="group",
+            text="texto_usos",
+            title="Cantidad de Usos por Grupo Tarifario",
+            color_discrete_map=COLORES_GT,
+            category_orders=orden_categorias,
+            labels={"Período": "Período", "Usos": "Usos", "Grupo Tarifario": "Grupo Tarifario"},
+        )
+        fig_usos.update_traces(textposition="outside", cliponaxis=False)
+        fig_usos.update_xaxes(type="category", categoryorder="array", categoryarray=periodos_evo)
+        fig_usos.update_yaxes(title_text="Usos", tickformat=",.0f")
+        _aplicar_estilo_barras(fig_usos, es_plata=False)
+        st.plotly_chart(fig_usos, use_container_width=True)
+
+        evo["texto_rec"] = evo["Recaudación"].map(lambda v: _formatear_compacto(v, es_plata=True))
+        fig_rec = px.bar(
+            evo,
+            x="Período",
+            y="Recaudación",
+            color="Grupo Tarifario",
+            barmode="stack",
+            text="texto_rec",
+            title="Recaudación TRSUBE por Grupo Tarifario",
+            color_discrete_map=COLORES_GT,
+            category_orders=orden_categorias,
+            labels={
+                "Período": "Período",
+                "Recaudación": "Recaudación ($)",
+                "Grupo Tarifario": "Grupo Tarifario",
+            },
+        )
+        fig_rec.update_traces(textposition="inside", insidetextanchor="middle")
+        fig_rec.update_xaxes(type="category", categoryorder="array", categoryarray=periodos_evo)
+        fig_rec.update_yaxes(title_text="Recaudación ($)", tickformat=",.0f")
+        _aplicar_estilo_barras(fig_rec, es_plata=True)
+        st.plotly_chart(fig_rec, use_container_width=True)
+
+        st.divider()
+        render_grilla_donas_seccion(
+            df_cur,
+            col_seccion="final_seccion",
+            col_gt="GRUPO_TARIFARIO",
+            col_usos="USOS",
+            periodo_label=periodo_sel,
+        )
