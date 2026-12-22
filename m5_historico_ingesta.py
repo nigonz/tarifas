@@ -1,14 +1,28 @@
 import datetime
+import gc
 import io
 import os
 import re
+import tempfile
 import unicodedata
 import duckdb
 import openpyxl
 import pandas as pd
 import streamlit as st
 
-DIR_HISTORICO = r"C:\Users\Nigonz\ttr_data"
+
+def _resolver_dir_historico() -> str:
+    base_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ttr_data")
+    try:
+        os.makedirs(base_dir, exist_ok=True)
+        return base_dir
+    except OSError:
+        fallback = os.path.join(tempfile.gettempdir(), "ttr_data")
+        os.makedirs(fallback, exist_ok=True)
+        return fallback
+
+
+DIR_HISTORICO = _resolver_dir_historico()
 PATH_PARQUET = os.path.join(DIR_HISTORICO, "historico_ttr.parquet")
 PATH_DUCKDB = os.path.join(DIR_HISTORICO, "ttr_aria.duckdb")
 
@@ -103,6 +117,23 @@ MESES = {
     "noviembre": 11, "nov": 11,
     "diciembre": 12, "dic": 12,
 }
+
+
+def _df_a_parquet_bytes(df: pd.DataFrame) -> bytes:
+    buf = io.BytesIO()
+    df.to_parquet(buf, engine="pyarrow", index=False)
+    return buf.getvalue()
+
+
+def _df_a_excel_bytes_liviano(df: pd.DataFrame, sheet_name: str = "Historico_TTR") -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(
+        buf,
+        engine="xlsxwriter",
+        engine_kwargs={"options": {"constant_memory": True}},
+    ) as writer:
+        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    return buf.getvalue()
 
 
 def _nombre_columna_normalizado(nombre: str) -> str:
@@ -286,8 +317,6 @@ def _normalizar_dataframe(df_raw: pd.DataFrame, nombre_archivo: str, periodo: st
     df.columns = [str(c).strip() for c in df.columns]
     periodos_detectados = _periodos_detectados_dataframe(df)
 
-    # Si faltan columnas opcionales (ej. ENERGIA_TXT o SubSeccion),
-    # las creamos con valor por defecto para no frenar la carga.
     for col in COLUMNAS_UTIL_ORDEN:
         if col not in df.columns:
             if col in COLS_ENTERO:
@@ -300,12 +329,10 @@ def _normalizar_dataframe(df_raw: pd.DataFrame, nombre_archivo: str, periodo: st
     filas_totales = len(df)
     columnas_extra = [h for h in df.columns if h and h not in set(COLUMNAS_UTIL_ORDEN)]
 
-    # Descartar filas sin GRUPO_TARIFARIO (totales o vacías)
     mask_valida = df["GRUPO_TARIFARIO"].notna() & (df["GRUPO_TARIFARIO"].astype(str).str.strip() != "")
     df = df.loc[mask_valida, COLUMNAS_UTIL_ORDEN].copy()
     filas_descartadas = filas_totales - len(df)
 
-    # Tipado estricto sin redondear decimales
     for c in COLS_TEXTO:
         df[c] = df[c].astype(str).str.strip()
         df.loc[df[c].isin(["None", "nan", "NaN"]), c] = ""
@@ -521,7 +548,6 @@ def render():
                 except Exception as e:
                     st.error(f"❌ Error al normalizar el macheo de M3: {e}")
 
-    # Pantalla de validación previa
     vista_previa_coincide = (
         st.session_state.get("m5_df_preview") is not None
         and st.session_state.get("m5_periodo_preview") == periodo
@@ -563,7 +589,6 @@ def render():
         })
         st.dataframe(res_g_fmt, width="stretch", hide_index=True)
 
-        # Alerta si hay categorías nuevas respecto del histórico previo
         df_hist = cargar_historico()
         periodo_existe = (not df_hist.empty) and (periodo in df_hist["periodo"].values)
 
@@ -572,7 +597,6 @@ def render():
             if grupos_nuevos:
                 st.warning(f"⚠️ Se detectaron nuevos valores en `GRUPO_TARIFARIO`: {', '.join(sorted(grupos_nuevos))}")
 
-        # Protección contra duplicados
         habilitar_guardado = True
         if periodo_existe:
             info_existente = df_hist[df_hist["periodo"] == periodo]
@@ -604,12 +628,14 @@ def render():
         ):
             try:
                 _guardar_historico_atomico(df_p, periodo)
+                st.session_state.pop("m5_excel_historico", None)
                 st.success(f"🎉 Período `{periodo}` guardado correctamente en DuckDB y Parquet.")
                 st.session_state["m5_df_preview"] = None
+                gc.collect()
             except Exception as e:
                 st.error(f"❌ Error al guardar en el histórico: {e}")
 
-    # Resumen del histórico actual
+    # Resumen del histórico actual y descargas
     st.divider()
     st.markdown("#### 🗄️ Períodos Cargados en el Histórico")
     df_h = cargar_historico()
@@ -634,6 +660,48 @@ def render():
             "Fecha de Carga": res_h["fecha_de_carga"],
         })
         st.dataframe(res_h_fmt, width="stretch", hide_index=True)
+
+        st.markdown("#### 📥 Descargas del Histórico")
+        d1, d2 = st.columns(2)
+        with d1:
+            st.download_button(
+                label="⬇️ Descargar historico_ttr.parquet",
+                data=_df_a_parquet_bytes(df_h),
+                file_name="historico_ttr.parquet",
+                mime="application/octet-stream",
+                width="stretch",
+            )
+        with d2:
+            if os.path.exists(PATH_DUCKDB):
+                with open(PATH_DUCKDB, "rb") as f_db:
+                    duck_bytes = f_db.read()
+                st.download_button(
+                    label="⬇️ Descargar ttr_aria.duckdb",
+                    data=duck_bytes,
+                    file_name="ttr_aria.duckdb",
+                    mime="application/octet-stream",
+                    width="stretch",
+                )
+
+        # Conversión bajo demanda Parquet/Histórico -> Excel liviano
+        with st.expander("🧾 Convertir Histórico a Excel (.xlsx) — Bajo demanda"):
+            st.caption(
+                "Para evitar caídas de memoria en Streamlit Cloud, el Excel se genera únicamente "
+                "cuando hacés clic en el botón (usando xlsxwriter en modo constant_memory)."
+            )
+            if st.button("⚙️ Generar Excel histórico (.xlsx)", key="btn_gen_xls_m5", width="stretch"):
+                with st.spinner("Generando Excel liviano del histórico..."):
+                    st.session_state["m5_excel_historico"] = _df_a_excel_bytes_liviano(df_h, sheet_name="Historico_TTR")
+                    gc.collect()
+
+            if st.session_state.get("m5_excel_historico") is not None:
+                st.download_button(
+                    label="⬇️ Descargar historico_ttr.xlsx",
+                    data=st.session_state["m5_excel_historico"],
+                    file_name="historico_ttr.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    width="stretch",
+                )
 
     st.divider()
     with st.expander(
@@ -666,6 +734,7 @@ def render():
             ):
                 try:
                     if _eliminar_periodo_historico(periodo_eliminar):
+                        st.session_state.pop("m5_excel_historico", None)
                         st.session_state["m5_admin_notice"] = f"Se eliminó el período {periodo_eliminar} del histórico."
                         st.session_state["m5_admin_version"] = version_admin + 1
                         st.rerun()
@@ -686,6 +755,7 @@ def render():
             ):
                 try:
                     if _vaciar_historico():
+                        st.session_state.pop("m5_excel_historico", None)
                         st.session_state["m5_admin_notice"] = "Se vació completamente el histórico."
                         st.session_state["m5_admin_version"] = version_admin + 1
                         st.rerun()
