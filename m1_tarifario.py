@@ -367,14 +367,12 @@ def render():
         st.session_state["m1_excel_161"] = b_161
         st.session_state["tarifas_calculadas"] = True
         st.success("✅ Tarifas calculadas y guardadas en memoria para el Módulo 3.")
-
     if st.session_state["tarifas_calculadas"]:
         grillas = st.session_state["grillas_tarifas"]
         ctrl_kp = st.session_state["ctrl_kp"]
         cfg = st.session_state["cfg"]
 
         # Si venía restaurado de checkpoint sin los bytes de descarga, se generan una sola vez
-    # Si venía restaurado de checkpoint sin los bytes de descarga, se generan una sola vez
         if "m1_excel_limpia" not in st.session_state or "m1_excel_161" not in st.session_state:
             b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, cfg)
             st.session_state["m1_excel_limpia"] = b_limpia
@@ -428,8 +426,27 @@ def render():
             hide_index=True,
         )
 
+        st.divider()
+        formato_exp = st.radio(
+            "Formato de exportación Excel:",
+            ["Limpia (Grilla + Control KP)", "Histórico 161"],
+            horizontal=True,
+            key="rad_fmt_exp_m1",
+        )
         data_descarga = (
             st.session_state["m1_excel_limpia"]
             if "Limpia" in formato_exp
             else st.session_state["m1_excel_161"]
+        )
+        nombre_archivo = (
+            f"Grilla_Tarifas_{cfg['MES_NOMBRE']}_{cfg['ANIO']}.xlsx"
+            if "Limpia" in formato_exp
+            else f"Grilla_161_{cfg['MES_NOMBRE']}_{cfg['ANIO']}.xlsx"
+        )
+        st.download_button(
+            label="📥 Descargar Excel Tarifario",
+            data=data_descarga,
+            file_name=nombre_archivo,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            width="stretch",
         )
