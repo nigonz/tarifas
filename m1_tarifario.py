@@ -379,26 +379,54 @@ def render():
             st.session_state["m1_excel_limpia"] = b_limpia
             st.session_state["m1_excel_161"] = b_161
 
-        st.divider()
+
+    st.divider()
         st.markdown("#### 📋 Planilla Control de Kilométricas (Secciones 5 a 9 — Nominalizada y Sin Nominalizar)")
         jur_ctrl = st.radio("Jurisdicción Control KP:", ["PBA", "JN"], horizontal=True, key="rad_ctrl")
-        st.dataframe(ctrl_kp[jur_ctrl], width="stretch", hide_index=True)
 
-        st.divider()
-        c_prev, c_desc = st.columns([2, 1])
-        with c_prev:
-            jur_ver = st.radio("Vista previa de grilla completa:", ["JN", "PBA", "DF"], horizontal=True, key="rad_ver")
-            st.dataframe(grillas[jur_ver], width="stretch", height=340)
+        def _fmt_ar(val, dec=2):
+            if pd.isna(val):
+                return ""
+            if isinstance(val, str):
+                v = val.replace("%", "").replace(",", ".").strip()
+                try:
+                    num = float(v)
+                except ValueError:
+                    return val
+            else:
+                num = float(val)
+            return f"{num:,.{dec}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
-        with c_desc:
-            st.markdown("#### 📥 Descarga de Excel")
-            formato_exp = st.radio(
-                "Formato de exportación:",
-                [
-                    "Grilla Limpia (Sin filas en 0 ni duplicados)",
-                    "Formato Histórico (161 filas compatible Excel)",
-                ],
-            )
+        def _fmt_pct_ar(val):
+            if pd.isna(val):
+                return ""
+            if isinstance(val, str):
+                v = val.replace("%", "").replace(",", ".").strip()
+                try:
+                    num = float(v)
+                except ValueError:
+                    return val
+                return f"{_fmt_ar(num, 2)}%"
+            num = float(val)
+            if abs(num) <= 1:
+                num *= 100
+            return f"{_fmt_ar(num, 2)}%"
+
+        df_ctrl_show = ctrl_kp[jur_ctrl]
+        fmt_ctrl = {}
+        for col in df_ctrl_show.columns:
+            if col == "SECCION" or col.startswith("KM_"):
+                fmt_ctrl[col] = lambda v: _fmt_ar(v, 0)
+            elif col.endswith("_VAR"):
+                fmt_ctrl[col] = _fmt_pct_ar
+            elif col.startswith(("NOM_", "SN_")):
+                fmt_ctrl[col] = lambda v: _fmt_ar(v, 2)
+
+        st.dataframe(
+            df_ctrl_show.style.format(fmt_ctrl),
+            width="stretch",
+            hide_index=True,
+        )
 
             data_descarga = (
                 st.session_state["m1_excel_limpia"]
