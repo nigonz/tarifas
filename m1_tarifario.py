@@ -374,13 +374,13 @@ def render():
         cfg = st.session_state["cfg"]
 
         # Si venía restaurado de checkpoint sin los bytes de descarga, se generan una sola vez
+    # Si venía restaurado de checkpoint sin los bytes de descarga, se generan una sola vez
         if "m1_excel_limpia" not in st.session_state or "m1_excel_161" not in st.session_state:
             b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, cfg)
             st.session_state["m1_excel_limpia"] = b_limpia
             st.session_state["m1_excel_161"] = b_161
 
-
-    st.divider()
+        st.divider()
         st.markdown("#### 📋 Planilla Control de Kilométricas (Secciones 5 a 9 — Nominalizada y Sin Nominalizar)")
         jur_ctrl = st.radio("Jurisdicción Control KP:", ["PBA", "JN"], horizontal=True, key="rad_ctrl")
 
@@ -428,16 +428,8 @@ def render():
             hide_index=True,
         )
 
-            data_descarga = (
-                st.session_state["m1_excel_limpia"]
-                if "Limpia" in formato_exp
-                else st.session_state["m1_excel_161"]
-            )
-            nombre_archivo = f"Tarifas_Comerciales_{cfg['MES_ETIQUETA']}.xlsx"
-            st.download_button(
-                label=f"⬇️ Descargar {nombre_archivo}",
-                data=data_descarga,
-                file_name=nombre_archivo,
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                width="stretch",
-            )
+        data_descarga = (
+            st.session_state["m1_excel_limpia"]
+            if "Limpia" in formato_exp
+            else st.session_state["m1_excel_161"]
+        )
