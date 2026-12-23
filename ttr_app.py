@@ -21,7 +21,8 @@ st.markdown(
 
     :root {
         --bg-canvas: #1A2223;
-        --bg-sidebar: #141A1B;
+        --bg-sidebar-top: #12353D;
+        --bg-sidebar-bottom: #0C2227;
         --bg-surface: #232E30;
         --bg-surface-elevated: #283538;
         --bg-header-table: #141B1C;
@@ -47,6 +48,13 @@ st.markdown(
         color: var(--text-main) !important;
     }
 
+    /* Proteger íconos nativos de Streamlit (evita uploadUpload) */
+    [data-testid="stIconMaterial"],
+    .material-symbols-rounded,
+    span[data-testid="stIconMaterial"] {
+        font-family: "Material Symbols Rounded" !important;
+    }
+
     p,
     [data-testid="stMarkdownContainer"] {
         font-family: "Spectral", Georgia, serif !important;
@@ -62,10 +70,14 @@ st.markdown(
         max-width: 1320px !important;
     }
 
+    /* ====== SIDEBAR AZUL PETRÓLEO CON ELEVACIÓN Y LUZ DE CANTO ====== */
     [data-testid="stSidebar"] {
-        background-color: var(--bg-sidebar) !important;
-        border-right: 1px solid rgba(54, 70, 72, 0.65) !important;
-        box-shadow: 6px 0 24px rgba(0, 0, 0, 0.45) !important;
+        background: linear-gradient(180deg, var(--bg-sidebar-top) 0%, var(--bg-sidebar-bottom) 100%) !important;
+        border-right: 1px solid rgba(200, 185, 160, 0.24) !important;
+        box-shadow:
+            2px 0 14px rgba(200, 185, 160, 0.10),
+            10px 0 30px rgba(0, 0, 0, 0.55),
+            inset -1px 0 0 rgba(247, 244, 234, 0.08) !important;
     }
 
     [data-testid="stSidebar"] h1,
@@ -123,6 +135,7 @@ st.markdown(
         font-variant-numeric: tabular-nums !important;
     }
 
+    /* ====== ENCABEZADOS EDITORIALES ====== */
     [data-testid="stHeadingWithActionElements"] h1,
     .stApp h1 {
         font-family: "Bodoni Moda", Georgia, serif !important;
@@ -148,12 +161,6 @@ st.markdown(
         letter-spacing: 0.01em !important;
     }
 
-    [data-testid="stSidebar"] h1,
-    [data-testid="stSidebar"] h2,
-    [data-testid="stSidebar"] h3 {
-        font-family: "Playfair Display", Georgia, serif !important;
-    }
-
     [data-testid="stCaptionContainer"],
     [data-testid="stCaptionContainer"] p {
         font-family: "Spectral", Georgia, serif !important;
@@ -161,6 +168,25 @@ st.markdown(
         font-size: 0.92rem !important;
     }
 
+    /* ====== SEPARACIÓN Y ALINEACIÓN DE COLUMNAS (M1 TARIFARIO) ====== */
+    div[data-testid="stHorizontalBlock"] {
+        gap: 1.75rem !important;
+    }
+
+    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] h3,
+    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] [data-testid="stHeadingWithActionElements"]:has(h3) {
+        min-height: 4.2rem !important;
+        display: flex !important;
+        align-items: flex-end !important;
+        margin-bottom: 0.4rem !important;
+    }
+
+    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] h3 {
+        line-height: 1.15 !important;
+        padding-bottom: 0 !important;
+    }
+
+    /* ====== PESTAÑAS (st.tabs) EN FORMATO PASTILLA ====== */
     div[data-testid="stTabs"] [data-baseweb="tab-list"],
     div[data-testid="stTabs"] [role="tablist"] {
         gap: 10px !important;
@@ -172,10 +198,7 @@ st.markdown(
     }
 
     div[data-testid="stTabs"] [data-baseweb="tab-highlight"],
-    div[data-testid="stTabs"] [data-baseweb="tab-border"] {
-        display: none !important;
-    }
-
+    div[data-testid="stTabs"] [data-baseweb="tab-border"],
     div[data-testid="stTabs"] button[aria-label^="Scroll tabs"],
     div[data-testid="stTabs"] [data-testid="stTabScrollButton"] {
         display: none !important;
@@ -193,8 +216,8 @@ st.markdown(
         transition: all 0.22s ease !important;
     }
 
-    div[data-testid="stTabs"] [role="tablist"] :is([role="tab"], button[data-baseweb="tab"]) :is(p, div, span),
-    div[data-testid="stTabs"] [data-baseweb="tab-list"] :is(button[role="tab"], button[data-baseweb="tab"]) :is(p, div, span) {
+    div[data-testid="stTabs"] [role="tablist"] :is([role="tab"], button[data-baseweb="tab"]) :is(p, div, span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded),
+    div[data-testid="stTabs"] [data-baseweb="tab-list"] :is(button[role="tab"], button[data-baseweb="tab"]) :is(p, div, span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded) {
         font-family: "Marcellus", serif !important;
         font-size: 0.88rem !important;
         font-weight: 600 !important;
@@ -210,8 +233,8 @@ st.markdown(
         box-shadow: var(--shadow-md) !important;
     }
 
-    div[data-testid="stTabs"] [role="tablist"] :is([role="tab"], button[data-baseweb="tab"]):hover :is(p, div, span),
-    div[data-testid="stTabs"] [data-baseweb="tab-list"] :is(button[role="tab"], button[data-baseweb="tab"]):hover :is(p, div, span) {
+    div[data-testid="stTabs"] [role="tablist"] :is([role="tab"], button[data-baseweb="tab"]):hover :is(p, div, span):not([data-testid="stIconMaterial"]),
+    div[data-testid="stTabs"] [data-baseweb="tab-list"] :is(button[role="tab"], button[data-baseweb="tab"]):hover :is(p, div, span):not([data-testid="stIconMaterial"]) {
         color: var(--text-main) !important;
     }
 
@@ -224,12 +247,13 @@ st.markdown(
         box-shadow: 0 10px 22px rgba(14, 124, 107, 0.35), 0 4px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.22) !important;
     }
 
-    div[data-testid="stTabs"] [role="tablist"] :is([role="tab"], button[data-baseweb="tab"])[aria-selected="true"] :is(p, div, span),
-    div[data-testid="stTabs"] [data-baseweb="tab-list"] :is(button[role="tab"], button[data-baseweb="tab"])[aria-selected="true"] :is(p, div, span) {
+    div[data-testid="stTabs"] [role="tablist"] :is([role="tab"], button[data-baseweb="tab"])[aria-selected="true"] :is(p, div, span):not([data-testid="stIconMaterial"]),
+    div[data-testid="stTabs"] [data-baseweb="tab-list"] :is(button[role="tab"], button[data-baseweb="tab"])[aria-selected="true"] :is(p, div, span):not([data-testid="stIconMaterial"]) {
         color: var(--text-main) !important;
         font-weight: 700 !important;
     }
 
+    /* ====== DROPZONES / FILE UPLOADER ====== */
     [data-testid="stFileUploader"] section {
         background-color: #161D1E !important;
         border: 1.5px dashed var(--border-subtle) !important;
@@ -255,6 +279,7 @@ st.markdown(
         box-shadow: var(--shadow-sm) !important;
     }
 
+    /* ====== BOTONES ====== */
     .stButton > button,
     [data-testid="stDownloadButton"] button,
     [data-testid="stFileUploader"] button {
@@ -269,14 +294,8 @@ st.markdown(
     }
 
     .stButton > button :is(p, div, span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded),
-    [data-testid="stDownloadButton"] button :is(p, div, span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded),
-    [data-testid="stFileUploader"] button :is(p, div, span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded) {
+    [data-testid="stDownloadButton"] button :is(p, div, span):not([data-testid="stIconMaterial"]):not(.material-symbols-rounded) {
         font-family: "Marcellus", serif !important;
-    }
-
-    [data-testid="stIconMaterial"],
-    .material-symbols-rounded {
-        font-family: "Material Symbols Rounded" !important;
     }
 
     .stButton > button:hover,
@@ -302,17 +321,18 @@ st.markdown(
         box-shadow: 0 12px 26px rgba(227, 100, 20, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.3) !important;
     }
 
+    /* ====== TARJETAS DE MÉTRICAS CENTRADAS Y SIN RECORTE ====== */
     [data-testid="stMetric"] {
-        display: flex !important;
-        flex-direction: column !important;
-        align-items: center !important;
-        text-align: center !important;
         background-color: var(--bg-surface) !important;
         border: 1px solid var(--border-subtle) !important;
         border-top: 2px solid var(--accent-primary) !important;
         border-radius: 14px !important;
-        padding: 16px 14px !important;
+        padding: 16px 12px !important;
         box-shadow: var(--shadow-md) !important;
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        text-align: center !important;
         transition: transform 0.22s ease, box-shadow 0.22s ease !important;
     }
 
@@ -323,55 +343,40 @@ st.markdown(
     }
 
     [data-testid="stMetricLabel"],
-    [data-testid="stMetricLabel"] p {
+    [data-testid="stMetricLabel"] p,
+    [data-testid="stMetricLabel"] div {
         font-family: "Marcellus", serif !important;
-        font-size: 0.72rem !important;
+        font-size: 0.74rem !important;
         font-weight: 600 !important;
         text-transform: uppercase !important;
-        letter-spacing: 0.035em !important;
+        letter-spacing: 0.03em !important;
         color: var(--text-muted) !important;
+        justify-content: center !important;
+        text-align: center !important;
         white-space: normal !important;
         overflow: visible !important;
         text-overflow: clip !important;
-        align-items: center !important;
-        text-align: center !important;
-    }
-
-    [data-testid="stMetricLabel"] {
-        display: flex !important;
-        justify-content: center !important;
-        width: 100% !important;
-    }
-
-    [data-testid="stMetricValue"],
-    [data-testid="stMetricDelta"] {
-        align-items: center !important;
-        text-align: center !important;
-        width: 100% !important;
-    }
-
-    [data-testid="stMetricValue"] {
-        display: flex !important;
-        justify-content: center !important;
-    }
-
-    [data-testid="stMetricDelta"] {
-        display: flex !important;
-        justify-content: center !important;
     }
 
     [data-testid="stMetricValue"],
     [data-testid="stMetricValue"] div {
         font-family: "Cormorant Garamond", Georgia, serif !important;
         font-variant-numeric: tabular-nums !important;
-        font-size: clamp(0.95rem, 1.35vw, 1.45rem) !important;
+        font-size: clamp(1rem, 1.45vw, 1.55rem) !important;
         font-weight: 700 !important;
         color: var(--text-main) !important;
+        justify-content: center !important;
+        text-align: center !important;
         white-space: nowrap !important;
         overflow: visible !important;
         text-overflow: clip !important;
     }
 
+    [data-testid="stMetricDelta"] {
+        justify-content: center !important;
+    }
+
+    /* ====== TABLAS HTML (st.table) ====== */
     [data-testid="stTable"] table {
         width: 100% !important;
         border-collapse: separate !important;
@@ -418,6 +423,7 @@ st.markdown(
         background-color: rgba(14, 124, 107, 0.18) !important;
     }
 
+    /* ====== CONTENEDORES DE GRÁFICOS / DATAFRAMES ====== */
     [data-testid="stDataFrame"],
     [data-testid="stPlotlyChart"] {
         background-color: var(--bg-surface) !important;
@@ -433,27 +439,6 @@ st.markdown(
         font-family: "Cormorant Garamond", Georgia, serif !important;
         font-variant-numeric: tabular-nums !important;
     }
-
-    /* ====== ALINEACIÓN DE COLUMNAS EN M1 TARIFARIO ====== */
-    div[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] h4) {
-        column-gap: 1.75rem !important;
-    }
-
-    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] h3,
-    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] h4,
-    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] [data-testid="stHeadingWithActionElements"]:has(h3),
-    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] [data-testid="stHeadingWithActionElements"]:has(h4) {
-        min-height: 4.2rem !important;
-        display: flex !important;
-        align-items: flex-end !important;
-        margin-bottom: 0.4rem !important;
-    }
-
-    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] h3,
-    div[data-testid="stHorizontalBlock"] [data-testid="stColumn"] h4 {
-        line-height: 1.15 !important;
-        padding-bottom: 0 !important;
-    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -463,18 +448,9 @@ CACHE_DIR = "cache_local"
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 
-def _preparar_para_parquet(df: pd.DataFrame) -> pd.DataFrame:
-    """Convierte columnas object mixtas a string para evitar errores de PyArrow al guardar Parquet."""
-    df_out = df.copy()
-    for col in df_out.select_dtypes(include=["object"]).columns:
-        df_out[col] = df_out[col].where(df_out[col].isna(), df_out[col].astype(str))
-    return df_out
-
-
 def _guardar_checkpoint():
     """Guarda en disco el estado de M1 y M2 para sobrevivir a reinicios de PowerShell."""
     try:
-        # M1 (diccionarios y grillas)
         if st.session_state.get("tarifas_calculadas"):
             with open(os.path.join(CACHE_DIR, "m1_state.pkl"), "wb") as f:
                 pickle.dump(
@@ -485,14 +461,11 @@ def _guardar_checkpoint():
                     f,
                 )
 
-        # M2 (DataFrames procesados en Parquet)
         if st.session_state.get("bases_cargadas"):
             for key in ["df_dggi_dom", "df_dggi_tar", "nom_gt", "nom_ts", "tarifas_ns"]:
                 df = st.session_state.get(key)
                 if df is not None and isinstance(df, pd.DataFrame):
-                    _preparar_para_parquet(df).to_parquet(
-                        os.path.join(CACHE_DIR, f"{key}.parquet"), index=False
-                    )
+                    df.to_parquet(os.path.join(CACHE_DIR, f"{key}.parquet"), index=False)
         return True
     except Exception as e:
         st.sidebar.error(f"Error al guardar checkpoint: {e}")
