@@ -341,4 +341,488 @@ def _normalizar_dataframe(df_raw: pd.DataFrame, nombre_archivo: str, periodo: st
                 df[col] = ""
 
     filas_totales = len(df)
-    columnas_
+    columnas_extra = [h for h in df.columns if h and h not in set(COLUMNAS_UTIL_ORDEN)]
+
+    mask_valida = df["GRUPO_TARIFARIO"].notna() & (df["GRUPO_TARIFARIO"].astype(str).str.strip() != "")
+    df = df.loc[mask_valida, COLUMNAS_UTIL_ORDEN].copy()
+    filas_descartadas = filas_totales - len(df)
+
+    for c in COLS_TEXTO:
+        df[c] = df[c].astype(str).str.strip()
+        df.loc[df[c].isin(["None", "nan", "NaN"]), c] = ""
+
+    for c in COLS_ENTERO:
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0).astype("int64")
+
+    for c in COLS_DECIMAL:
+        df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0).astype("float64")
+
+    df["periodo"] = periodo
+    df["fecha_de_carga"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    df["nombre_de_archivo"] = nombre_archivo
+
+    meta = {
+        "filas_leidas": filas_totales,
+        "filas_descartadas": filas_descartadas,
+        "filas_validas": len(df),
+        "cant_columnas_extra": len(columnas_extra),
+        "periodos_detectados": periodos_detectados,
+    }
+    return df, meta
+
+
+def _leer_base_streaming(file_bytes: bytes, nombre_archivo: str, periodo: str):
+    """Lee la hoja 'Base' en modo streaming (read_only=True, data_only=True)."""
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+    if "Base" not in wb.sheetnames:
+        hojas = ", ".join(wb.sheetnames)
+        wb.close()
+        raise ValueError(f"El archivo no contiene una hoja llamada 'Base'. Hojas encontradas: {hojas}")
+
+    ws = wb["Base"]
+    filas_iter = ws.iter_rows(values_only=True)
+
+    try:
+        header_raw = next(filas_iter)
+    except StopIteration:
+        wb.close()
+        raise ValueError("La hoja 'Base' está vacía.")
+
+    headers = [str(h).strip() if h is not None else "" for h in header_raw]
+    header_to_idx = {h: idx for idx, h in enumerate(headers) if h}
+    periodo_cols = [
+        (h, idx)
+        for idx, h in enumerate(headers)
+        if h and (
+            _es_columna_periodo(h)
+            or _nombre_columna_normalizado(h) in {"anio", "ano", "year", "mes", "month"}
+        )
+    ]
+
+    columnas_conocidas = set(COLUMNAS_UTIL_ORDEN)
+    columnas_extra = [h for h in headers if h and h not in columnas_conocidas]
+
+    if "GRUPO_TARIFARIO" not in header_to_idx:
+        wb.close()
+        raise ValueError("Falta la columna obligatoria 'GRUPO_TARIFARIO' en la hoja 'Base'.")
+
+    idx_grupo = header_to_idx["GRUPO_TARIFARIO"]
+    cols_presentes = [c for c in COLUMNAS_UTIL_ORDEN if c in header_to_idx]
+    indices_util = [header_to_idx[c] for c in cols_presentes]
+
+    registros = []
+    registros_periodo = []
+    filas_totales_leidas = 0
+    filas_descartadas = 0
+
+    for row in filas_iter:
+        filas_totales_leidas += 1
+        if idx_grupo >= len(row) or row[idx_grupo] is None or str(row[idx_grupo]).strip() == "":
+            filas_descartadas += 1
+            continue
+        registros.append(tuple(row[i] if i < len(row) else None for i in indices_util))
+        registros_periodo.append(tuple(row[i] if i < len(row) else None for _, i in periodo_cols))
+
+    wb.close()
+
+    df = pd.DataFrame(registros, columns=cols_presentes)
+    df, meta_norm = _normalizar_dataframe(df, nombre_archivo, periodo)
+    meta_norm["filas_leidas"] = filas_totales_leidas
+    meta_norm["filas_descartadas"] = filas_descartadas
+    meta_norm["cant_columnas_extra"] = len(columnas_extra)
+    df_periodo = pd.DataFrame(registros_periodo, columns=[h for h, _ in periodo_cols])
+    meta_norm["periodos_detectados"] = _periodos_detectados_dataframe(df_periodo)
+    return df, meta_norm
+
+
+def render():
+    st.subheader("5. Carga Mensual al Histórico (Streaming + DuckDB/Parquet)")
+
+    st.caption(
+        "Cargá el macheo mensual TTR directo desde la memoria del **Módulo 3** o subiendo el Excel (hoja `Base`). "
+        "El sistema descarta las filas de totales y las ~130 columnas auxiliares/one-hot, y guarda solo las columnas útiles + metadatos."
+    )
+
+    origen = st.radio(
+        "Origen de los datos:",
+        [
+            "Subir Excel de macheo mensual (hoja 'Base')",
+            "Tomar directo del Módulo 3 en memoria (sin volver a subir)",
+        ],
+        horizontal=True,
+        key="m5_origen",
+    )
+
+    es_memoria = "Módulo 3" in origen
+    cfg = st.session_state.get("cfg", {})
+    df_m3 = st.session_state.get("df_ttr_depurado")
+    if df_m3 is None:
+        df_m3 = st.session_state.get("df_ttr_procesado")
+
+    periodo_cfg = _periodo_desde_configuracion(cfg) if es_memoria else None
+    periodos_m3 = set(_periodos_detectados_dataframe(df_m3)) if es_memoria and df_m3 is not None else set()
+    if periodo_cfg:
+        periodos_m3.add(periodo_cfg)
+    periodo_sugerido = periodo_cfg or (next(iter(periodos_m3)) if len(periodos_m3) == 1 else "")
+
+    origen_anterior = st.session_state.get("m5_origen_anterior")
+    if origen_anterior != origen:
+        st.session_state["m5_periodo"] = ""
+        st.session_state["m5_df_preview"] = None
+        st.session_state["m5_meta_preview"] = None
+        st.session_state["m5_periodo_preview"] = None
+        st.session_state["m5_archivo_preview_id"] = None
+        st.session_state["m5_origen_anterior"] = origen
+        st.session_state["m5_periodo_sugerido"] = ""
+    if es_memoria and periodo_sugerido:
+        periodo_anterior_sugerido = st.session_state.get("m5_periodo_sugerido", "")
+        if not st.session_state.get("m5_periodo") or st.session_state.get("m5_periodo") == periodo_anterior_sugerido:
+            st.session_state["m5_periodo"] = periodo_sugerido
+        st.session_state["m5_periodo_sugerido"] = periodo_sugerido
+
+    c1, c2 = st.columns([1, 2])
+    with c1:
+        periodo = st.text_input(
+            "Período (AAAA-MM)",
+            help="Ingresá un período válido, por ejemplo 2026-10.",
+            key="m5_periodo",
+        ).strip()
+
+    periodo_valido = _periodo_valido(periodo)
+    if not periodo:
+        st.info("Ingresá el período `AAAA-MM` para habilitar la validación y el guardado.")
+    elif not periodo_valido:
+        st.warning("⚠️ El período debe tener formato `AAAA-MM` (ejemplo: `2026-10`).")
+
+    m3_coherente = len(periodos_m3) <= 1 and (not periodos_m3 or periodo in periodos_m3)
+    if es_memoria and periodo_sugerido:
+        st.caption(f"Período sugerido según la configuración/datos del Módulo 3: **{periodo_sugerido}**.")
+    if es_memoria and len(periodos_m3) > 1:
+        st.error(f"El Módulo 3 y la configuración activa indican períodos distintos: {', '.join(sorted(periodos_m3))}. Corregí la configuración o los datos antes de validar.")
+    elif es_memoria and periodos_m3 and periodo and periodo not in periodos_m3:
+        periodo_detectado = next(iter(periodos_m3))
+        st.error(f"El Módulo 3 corresponde a {periodo_detectado}, pero estás intentando validarlo como {periodo}.")
+
+    if not es_memoria:
+        with c2:
+            archivo = st.file_uploader(
+                "📄 Excel de macheo mensual (hoja 'Base')",
+                type=["xlsx"],
+                key="m5_uploader",
+            )
+        if archivo is not None:
+            if st.button(
+                "🔍 Leer y Validar Archivo (Sin Guardar Todavía)",
+                type="primary",
+                width="stretch",
+                disabled=not periodo_valido,
+            ):
+                st.session_state["m5_df_preview"] = None
+                st.session_state["m5_meta_preview"] = None
+                st.session_state["m5_periodo_preview"] = None
+                st.session_state["m5_archivo_preview_id"] = None
+                try:
+                    with st.spinner(f"Leyendo hoja 'Base' en streaming para {periodo}..."):
+                        df_prev, meta = _leer_base_streaming(archivo.getvalue(), archivo.name, periodo)
+                    periodos_archivo = meta.get("periodos_detectados", [])
+                    if len(periodos_archivo) > 1:
+                        st.error(f"El archivo contiene más de un período ({', '.join(periodos_archivo)}); no se puede validar como un único período.")
+                    elif periodos_archivo and periodo != periodos_archivo[0]:
+                        st.error(f"El archivo corresponde a {periodos_archivo[0]} pero estás intentando guardarlo como {periodo}.")
+                    else:
+                        st.session_state["m5_df_preview"] = df_prev
+                        st.session_state["m5_meta_preview"] = meta
+                        st.session_state["m5_periodo_preview"] = periodo
+                        st.session_state["m5_origen_preview"] = origen
+                        st.session_state["m5_archivo_preview_id"] = (archivo.name, archivo.size)
+                except Exception as e:
+                    st.error(f"❌ Error al leer el archivo: {e}")
+    else:
+        with c2:
+            if df_m3 is None:
+                st.info("⚠️ Todavía no ejecutaste el **Módulo 3 (Matcheo TTR & Web)** en esta sesión.")
+            else:
+                st.success(f"✅ Macheo disponible en memoria ({fmt_int(len(df_m3))} filas).")
+        if df_m3 is not None:
+            if st.button(
+                "🔍 Validar Macheo del Módulo 3 (Sin Guardar Todavía)",
+                type="primary",
+                width="stretch",
+                disabled=not periodo_valido or not m3_coherente,
+            ):
+                try:
+                    with st.spinner(f"Normalizando macheo en memoria para {periodo}..."):
+                        nombre_ref = f"M3_memoria_{cfg.get('MES_ARCHIVO', periodo)}.xlsx"
+                        df_prev, meta = _normalizar_dataframe(df_m3, nombre_ref, periodo)
+                        st.session_state["m5_df_preview"] = df_prev
+                        st.session_state["m5_meta_preview"] = meta
+                        st.session_state["m5_periodo_preview"] = periodo
+                        st.session_state["m5_origen_preview"] = origen
+                        st.session_state["m5_archivo_preview_id"] = None
+                except Exception as e:
+                    st.error(f"❌ Error al normalizar el macheo de M3: {e}")
+
+    vista_previa_coincide = (
+        st.session_state.get("m5_df_preview") is not None
+        and st.session_state.get("m5_periodo_preview") == periodo
+        and st.session_state.get("m5_origen_preview") == origen
+    )
+    if not es_memoria:
+        vista_previa_coincide = (
+            vista_previa_coincide
+            and archivo is not None
+            and st.session_state.get("m5_archivo_preview_id") == (archivo.name, archivo.size)
+        )
+
+    if vista_previa_coincide:
+        df_p = st.session_state["m5_df_preview"]
+        meta = st.session_state["m5_meta_preview"]
+
+        st.divider()
+        st.markdown(f"#### 🛡️ Validación Previa — Período `{periodo}`")
+
+        k1, k2, k3 = st.columns(3)
+        k1.metric("Registros válidos", fmt_int(meta["filas_validas"]), delta=f"-{meta['filas_descartadas']} filas descartadas", delta_color="off")
+        k2.metric("Usos Totales", fmt_int(df_p["USOS"].sum()))
+        k3.metric("Recaudación TRSUBE", fmt_pesos(df_p["Recaudacion_TRSUBE"].sum()))
+
+        res_g = (
+            df_p.groupby("GRUPO_TARIFARIO", as_index=False)
+            .agg(
+                Registros=("USOS", "count"),
+                Usos=("USOS", "sum"),
+                Rec_TRSUBE=("Recaudacion_TRSUBE", "sum"),
+            )
+            .sort_values("Usos", ascending=False)
+        )
+        res_g_fmt = pd.DataFrame({
+            "Grupo": res_g["GRUPO_TARIFARIO"],
+            "Registros": res_g["Registros"].map(fmt_int),
+            "Usos": res_g["Usos"].map(fmt_int),
+            "Recaudación TRSUBE": res_g["Rec_TRSUBE"].map(fmt_pesos),
+        })
+        st.dataframe(res_g_fmt, width="stretch", hide_index=True)
+
+        df_hist = cargar_historico()
+        periodo_existe = (not df_hist.empty) and (periodo in df_hist["periodo"].values)
+
+        if not df_hist.empty:
+            grupos_nuevos = set(df_p["GRUPO_TARIFARIO"].unique()) - set(df_hist["GRUPO_TARIFARIO"].unique())
+            if grupos_nuevos:
+                st.warning(f"⚠️ Se detectaron nuevos valores en `GRUPO_TARIFARIO`: {', '.join(sorted(grupos_nuevos))}")
+
+        habilitar_guardado = True
+        if periodo_existe:
+            info_existente = df_hist[df_hist["periodo"] == periodo]
+            fecha_ant = info_existente["fecha_de_carga"].iloc[0]
+            st.warning(
+                f"⚠️ El período **{periodo}** ya existe en el histórico "
+                f"({fmt_int(len(info_existente))} registros cargados el `{fecha_ant}`)."
+            )
+            habilitar_guardado = st.checkbox(
+                f"Sí, confirmo reemplazar completamente el período {periodo} sin duplicar.",
+                value=False,
+                key=f"m5_confirm_replace_{periodo}",
+            )
+
+        periodos_preview = meta.get("periodos_detectados", [])
+        periodo_preview_coherente = len(periodos_preview) <= 1 and (
+            not periodos_preview or periodo == periodos_preview[0]
+        )
+        if len(periodos_preview) > 1:
+            st.error(f"El conjunto contiene más de un período ({', '.join(periodos_preview)}); no se puede guardar como un único período.")
+        elif periodos_preview and periodo != periodos_preview[0]:
+            st.error(f"El archivo corresponde a {periodos_preview[0]} pero estás intentando guardarlo como {periodo}.")
+
+        if st.button(
+            f"✅ Confirmar y Guardar {periodo} en el Histórico",
+            type="primary",
+            disabled=not habilitar_guardado or not periodo_valido or not periodo_preview_coherente,
+            width="stretch",
+        ):
+            try:
+                _guardar_historico_atomico(df_p, periodo)
+                st.session_state.pop("m5_excel_historico", None)
+                st.success(f"🎉 Período `{periodo}` guardado correctamente en DuckDB y Parquet.")
+                st.session_state["m5_df_preview"] = None
+                gc.collect()
+            except Exception as e:
+                st.error(f"❌ Error al guardar en el histórico: {e}")
+
+    # Resumen del histórico actual, restauración y descargas
+    st.divider()
+    st.markdown("#### 🗄️ Períodos Cargados en el Histórico")
+
+    # --- SUBIR / RESTAURAR Y FUSIONAR HISTORICO (.parquet) ---
+    with st.expander("📤 Restaurar / Fusionar Histórico (.parquet)", expanded=False):
+        st.caption(
+            "Si se reinició Streamlit Cloud o querés recuperar meses anteriores guardados en tu PC, "
+            "subí tu `historico_ttr.parquet`: se fusiona con los períodos actuales sin duplicar meses."
+        )
+        up_parquet = st.file_uploader(
+            "Subir historico_ttr.parquet acumulado",
+            type=["parquet"],
+            key="m5_up_historico_parquet",
+        )
+        if up_parquet is not None:
+            if st.button("🔄 Fusionar con el histórico actual", key="m5_btn_merge_parquet", width="stretch"):
+                try:
+                    df_subido = pd.read_parquet(up_parquet)
+                    if "periodo" not in df_subido.columns:
+                        st.error("❌ El archivo subido no tiene la columna `periodo`.")
+                    else:
+                        df_subido["periodo"] = df_subido["periodo"].astype(str).str.strip()
+                        df_local = cargar_historico()
+
+                        if not df_local.empty and "periodo" in df_local.columns:
+                            df_local["periodo"] = df_local["periodo"].astype(str).str.strip()
+                            periodos_local = set(df_local["periodo"].unique())
+                            df_solo_backup = df_subido[~df_subido["periodo"].isin(periodos_local)].copy()
+                            df_merged = pd.concat([df_solo_backup, df_local], ignore_index=True)
+                        else:
+                            df_merged = df_subido.copy()
+
+                        df_merged = _filtrar_columnas_limpias(df_merged, incluir_meta=True)
+                        _persistir_historico(df_merged)
+                        st.session_state.pop("m5_excel_historico", None)
+
+                        periodos_finales = sorted(df_merged["periodo"].unique().tolist())
+                        st.success(
+                            f"✅ Histórico fusionado: **{fmt_int(len(df_merged))}** filas | "
+                            f"Períodos ({len(periodos_finales)}): {', '.join(periodos_finales)}"
+                        )
+                        gc.collect()
+                        st.rerun()
+                except Exception as e:
+                    st.error(f"❌ Error al leer o fusionar el `.parquet`: {e}")
+
+    df_h = cargar_historico()
+    if df_h.empty:
+        st.info("Todavía no hay períodos cargados en el histórico. Subí el primer Excel, cargalo directo desde el Módulo 3 o restaurá un `.parquet` arriba.")
+    else:
+        res_h = (
+            df_h.groupby(["periodo", "fecha_de_carga", "nombre_de_archivo"], as_index=False)
+            .agg(
+                Registros=("USOS", "count"),
+                Usos=("USOS", "sum"),
+                Rec_TRSUBE=("Recaudacion_TRSUBE", "sum"),
+            )
+            .sort_values("periodo", ascending=False)
+        )
+        res_h_fmt = pd.DataFrame({
+            "Período": res_h["periodo"],
+            "Registros": res_h["Registros"].map(fmt_int),
+            "Usos": res_h["Usos"].map(fmt_int),
+            "Recaudación TRSUBE": res_h["Rec_TRSUBE"].map(fmt_pesos),
+            "Archivo": res_h["nombre_de_archivo"],
+            "Fecha de Carga": res_h["fecha_de_carga"],
+        })
+        st.dataframe(res_h_fmt, width="stretch", hide_index=True)
+
+        st.markdown("#### 📥 Descargas del Histórico")
+        d1, d2 = st.columns(2)
+        with d1:
+            df_h_parquet = _filtrar_columnas_limpias(df_h, incluir_meta=True)
+            st.download_button(
+                label="⬇️ Descargar historico_ttr.parquet",
+                data=_df_a_parquet_bytes(df_h_parquet),
+                file_name="historico_ttr.parquet",
+                mime="application/octet-stream",
+                width="stretch",
+            )
+        with d2:
+            if os.path.exists(PATH_DUCKDB):
+                with open(PATH_DUCKDB, "rb") as f_db:
+                    duck_bytes = f_db.read()
+                st.download_button(
+                    label="⬇️ Descargar ttr_aria.duckdb",
+                    data=duck_bytes,
+                    file_name="ttr_aria.duckdb",
+                    mime="application/octet-stream",
+                    width="stretch",
+                )
+
+        # Conversión bajo demanda Parquet/Histórico -> Excel liviano (limpio, sin OHE)
+        with st.expander("🧾 Convertir Histórico a Excel (.xlsx) — Bajo demanda (Limpio sin OHE)"):
+            st.caption(
+                "Para evitar caídas de memoria en Streamlit Cloud, el Excel se genera únicamente "
+                "cuando hacés clic en el botón (usando xlsxwriter en modo constant_memory) y solo "
+                "con las columnas útiles de negocio."
+            )
+            if st.button("⚙️ Generar Excel histórico limpio (.xlsx)", key="btn_gen_xls_m5", width="stretch"):
+                with st.spinner("Generando Excel liviano limpio del histórico..."):
+                    df_h_excel = _filtrar_columnas_limpias(df_h, incluir_meta=False)
+                    st.session_state["m5_excel_historico"] = _df_a_excel_bytes_liviano(
+                        df_h_excel, sheet_name="Historico_TTR"
+                    )
+                    gc.collect()
+
+            if st.session_state.get("m5_excel_historico") is not None:
+                st.download_button(
+                    label="⬇️ Descargar historico_ttr_limpio.xlsx",
+                    data=st.session_state["m5_excel_historico"],
+                    file_name="historico_ttr_limpio.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    width="stretch",
+                )
+
+    st.divider()
+    with st.expander(
+        "Administración del Histórico (Eliminar / Vaciar)",
+        expanded=bool(st.session_state.get("m5_admin_notice")),
+    ):
+        aviso_admin = st.session_state.pop("m5_admin_notice", None)
+        if aviso_admin:
+            st.success(aviso_admin)
+
+        if df_h.empty:
+            st.info("No hay períodos en el histórico para eliminar.")
+        else:
+            periodos_existentes = sorted(df_h["periodo"].dropna().astype(str).unique().tolist(), reverse=True)
+            st.markdown("**Eliminar un período específico**")
+            periodo_eliminar = st.selectbox(
+                "Período del histórico",
+                periodos_existentes,
+                key="m5_periodo_eliminar",
+            )
+            version_admin = st.session_state.get("m5_admin_version", 0)
+            confirmar_periodo = st.checkbox(
+                f"Confirmo eliminar únicamente el período {periodo_eliminar}.",
+                key=f"m5_confirmar_eliminar_{version_admin}_{periodo_eliminar}",
+            )
+            if st.button(
+                "Eliminar período seleccionado",
+                disabled=not confirmar_periodo,
+                key="m5_eliminar_periodo",
+            ):
+                try:
+                    if _eliminar_periodo_historico(periodo_eliminar):
+                        st.session_state.pop("m5_excel_historico", None)
+                        st.session_state["m5_admin_notice"] = f"Se eliminó el período {periodo_eliminar} del histórico."
+                        st.session_state["m5_admin_version"] = version_admin + 1
+                        st.rerun()
+                    else:
+                        st.warning(f"El período {periodo_eliminar} ya no existe en el histórico.")
+                except Exception as e:
+                    st.error(f"❌ Error al eliminar el período: {e}")
+
+            st.markdown("**Vaciar la base histórica completa**")
+            confirmar_vaciado = st.checkbox(
+                "Confirmo que deseo eliminar todos los períodos del histórico.",
+                key=f"m5_confirmar_vaciado_{version_admin}",
+            )
+            if st.button(
+                "Limpiar todo el histórico",
+                disabled=not confirmar_vaciado,
+                key="m5_vaciar_historico",
+            ):
+                try:
+                    if _vaciar_historico():
+                        st.session_state.pop("m5_excel_historico", None)
+                        st.session_state["m5_admin_notice"] = "Se vació completamente el histórico."
+                        st.session_state["m5_admin_version"] = version_admin + 1
+                        st.rerun()
+                    else:
+                        st.info("El histórico ya estaba vacío.")
+                except Exception as e:
+                    st.error(f"❌ Error al vaciar el histórico: {e}")
