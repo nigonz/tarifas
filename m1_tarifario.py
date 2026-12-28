@@ -265,10 +265,11 @@ def _construir_diccionarios_ttr(grillas):
     }
 
 
-def _generar_excels_m1(grillas, ctrl_kp, cfg):
-    """Genera ambos formatos de Excel una sola vez y devuelve sus bytes."""
+def _generar_excels_m1(grillas, ctrl_kp, df_resumen_aumentos, cfg):
+    """Genera ambos formatos de Excel una sola vez e incluye Resumen_Aumentos."""
     buf_limpia = io.BytesIO()
     with pd.ExcelWriter(buf_limpia, engine="openpyxl") as writer:
+        df_resumen_aumentos.to_excel(writer, sheet_name="Resumen_Aumentos", index=False)
         for jur, df_g in grillas.items():
             df_g.to_excel(writer, sheet_name=jur, index=False)
         ctrl_kp["PBA"].to_excel(writer, sheet_name="Ctrl_KP_PBA", index=False)
@@ -277,6 +278,7 @@ def _generar_excels_m1(grillas, ctrl_kp, cfg):
     buf_161 = io.BytesIO()
     mes_abrev = cfg["MES_NOMBRE"][:3].upper()
     with pd.ExcelWriter(buf_161, engine="openpyxl") as writer:
+        df_resumen_aumentos.to_excel(writer, sheet_name="Resumen_Aumentos", index=False)
         for jur, df_g in grillas.items():
             df_h = _generar_formato_historico_161(df_g, cfg["ANIO"], mes_abrev, cfg["RESOLUCION"])
             df_h.to_excel(writer, sheet_name=f"{jur}_161", index=False)
@@ -287,15 +289,15 @@ def _generar_excels_m1(grillas, ctrl_kp, cfg):
 def render():
     st.subheader("1. Carga de Tarifas Base NNSS y Cálculo de Bandas")
     st.markdown(
-        "Ingresá las **5 secciones base (`1SCN` a `5SCN`)** y los parámetros de las kilométricas "
-        "(`Terminal`, `Base Pasajero/km` y `Boleto Min`). El motor calcula todos los multiplicadores, "
-        "tramos `KP` (5 a 9), `Zona Puente`, `La Plata` y `Semi Rápido (SR)`."
+        "Ingresá las **5 secciones base (`1SCN` a `5SCN`)** del mes actual. "
+        "Si activás el cálculo automático, el sistema determina el **% de aumento** contra `1SCN` del mes anterior "
+        "y escala automáticamente las kilométricas (`Terminal KP`, `Base Pasajero/km` y `Boleto Min`)."
     )
 
     col_jn, col_pba, col_df = st.columns([1, 1.3, 1])
 
     with col_jn:
-        st.markdown("#### 🇦🇷 Jurisdicción Nacional (JN)")
+        st.markdown("### 🇦🇷 Jurisdicción Nacional (JN)")
         dec_jn = st.number_input("Decimales JN", value=3, min_value=2, max_value=4, key="dec_jn")
         df_jn_in = st.data_editor(
             pd.DataFrame({
@@ -304,35 +306,85 @@ def render():
             }),
             hide_index=True, width="stretch", key="ed_jn",
         )
-        term_jn = st.number_input("Terminal KP JN ($)", value=247.120, format="%.3f", key="term_jn")
-        bkm_jn = st.number_input("Base Pasajero / km JN ($)", value=37.740, format="%.3f", key="bkm_jn")
-        km_jn = st.number_input("Boleto Min (1-4KMCN) JN ($)", value=977.284, format="%.3f", key="km_jn")
+        s1_jn_ant = st.number_input("1SCN Mes Anterior JN ($)", value=742.810, format="%.3f", key="s1_jn_ant")
+        s1_jn_act = float(df_jn_in["Tarifa Base ($)"].iloc[0])
+        factor_jn = (s1_jn_act / s1_jn_ant) if s1_jn_ant > 0 else 1.0
+        pct_jn = (factor_jn - 1.0) * 100.0
+        st.caption(f"Factor automático JN: **{factor_jn:.6f}** (**{pct_jn:+.2f}%**)")
+
+        modo_kp_jn = st.radio(
+            "Kilométricas JN:",
+            ["Automático por %", "Manual"],
+            horizontal=True,
+            key="modo_kp_jn",
+        )
+        if modo_kp_jn == "Automático por %":
+            with st.expander("Bases mes anterior JN (KP / KM)", expanded=False):
+                term_jn_ant = st.number_input("Terminal KP Ant. JN ($)", value=247.120, format="%.3f", key="term_jn_ant")
+                bkm_jn_ant = st.number_input("Base Pasajero/km Ant. JN ($)", value=37.740, format="%.3f", key="bkm_jn_ant")
+                km_jn_ant = st.number_input("Boleto Min Ant. JN ($)", value=977.284, format="%.3f", key="km_jn_ant")
+            term_jn = round(term_jn_ant * factor_jn, int(dec_jn))
+            bkm_jn = round(bkm_jn_ant * factor_jn, int(dec_jn))
+            km_jn = round(km_jn_ant * factor_jn, int(dec_jn))
+            st.caption(f"Calc: Term **${term_jn:.3f}** | km **${bkm_jn:.3f}** | Mín **${km_jn:.3f}**")
+        else:
+            term_jn = st.number_input("Terminal KP JN ($)", value=247.120, format="%.3f", key="term_jn")
+            bkm_jn = st.number_input("Base Pasajero / km JN ($)", value=37.740, format="%.3f", key="bkm_jn")
+            km_jn = st.number_input("Boleto Min (1-4KMCN) JN ($)", value=977.284, format="%.3f", key="km_jn")
 
     with col_pba:
-        st.markdown("#### 🏛️ Provincia (PBA)")
+        st.markdown("### 🏛️ Provincia (PBA)")
         dec_pba = st.number_input("Decimales PBA", value=2, min_value=2, max_value=4, key="dec_pba")
         df_pba_in = st.data_editor(
             pd.DataFrame({
                 "Sección": ["1SCN", "2SCN", "3SCN", "4SCN", "5SCN"],
-                "Base PBA ($)": [1164.47, 1310.02, 1455.58, 1746.70, 2053.54],
-                "Base La Plata ($)": [1268.20, 1398.11, 1560.77, 1871.76, 2177.59],
+                "Base PBA ($)": [1348.71, 1517.29, 1685.88, 2023.06, 2378.46],
+                "Base La Plata ($)": [1468.85, 1619.32, 1807.71, 2167.91, 2522.12],
             }),
             hide_index=True, width="stretch", key="ed_pba",
         )
-        term_pba = st.number_input("Terminal KP PBA ($)", value=441.67, format="%.2f", key="term_pba")
-        bkm_pba = st.number_input("Base Pasajero / km PBA ($)", value=67.47, format="%.2f", key="bkm_pba")
-        km_pba = st.number_input("Boleto Min (1-4KMCN) PBA ($)", value=1532.03, format="%.2f", key="km_pba")
+        s1_pba_ant = st.number_input("1SCN Mes Anterior PBA ($)", value=1164.47, format="%.2f", key="s1_pba_ant")
+        s1_pba_act = float(df_pba_in["Base PBA ($)"].iloc[0])
+        factor_pba = (s1_pba_act / s1_pba_ant) if s1_pba_ant > 0 else 1.0
+        pct_pba = (factor_pba - 1.0) * 100.0
+        st.caption(f"Factor automático PBA: **{factor_pba:.6f}** (**{pct_pba:+.2f}%**)")
+
+        modo_kp_pba = st.radio(
+            "Kilométricas PBA:",
+            ["Automático por %", "Manual"],
+            horizontal=True,
+            key="modo_kp_pba",
+        )
+        if modo_kp_pba == "Automático por %":
+            with st.expander("Bases mes anterior PBA (KP / KM)", expanded=False):
+                term_pba_ant = st.number_input("Terminal KP Ant. PBA ($)", value=403.56, format="%.2f", key="term_pba_ant")
+                bkm_pba_ant = st.number_input("Base Pasajero/km Ant. PBA ($)", value=61.65, format="%.2f", key="bkm_pba_ant")
+                km_pba_ant = st.number_input("Boleto Min Ant. PBA ($)", value=1595.97, format="%.2f", key="km_pba_ant")
+            term_pba = round(term_pba_ant * factor_pba, int(dec_pba))
+            bkm_pba = round(bkm_pba_ant * factor_pba, int(dec_pba))
+            km_pba = round(km_pba_ant * factor_pba, int(dec_pba))
+            st.caption(f"Calc: Term **${term_pba:.2f}** | km **${bkm_pba:.2f}** | Mín **${km_pba:.2f}**")
+        else:
+            term_pba = st.number_input("Terminal KP PBA ($)", value=403.56, format="%.2f", key="term_pba")
+            bkm_pba = st.number_input("Base Pasajero / km PBA ($)", value=61.65, format="%.2f", key="bkm_pba")
+            km_pba = st.number_input("Boleto Min (1-4KMCN) PBA ($)", value=1595.97, format="%.2f", key="km_pba")
 
     with col_df:
-        st.markdown("#### 🏙️ Distrito Federal (DF / CABA)")
+        st.markdown("### 🏙️ Distrito Federal (DF / CABA)")
         dec_df = st.number_input("Decimales DF", value=2, min_value=2, max_value=4, key="dec_df")
         df_df_in = st.data_editor(
             pd.DataFrame({
                 "Sección": ["1SCN", "2SCN", "3SCN", "4SCN", "5SCN"],
-                "Base DF ($)": [887.99, 986.70, 1062.70, 1138.77, 1217.48],
+                "Base DF ($)": [996.60, 1107.39, 1192.68, 1278.05, 1366.39],
             }),
             hide_index=True, width="stretch", key="ed_df",
         )
+        s1_df_ant = st.number_input("1SCN Mes Anterior DF ($)", value=887.99, format="%.2f", key="s1_df_ant")
+        s1_df_act = float(df_df_in["Base DF ($)"].iloc[0])
+        factor_df = (s1_df_act / s1_df_ant) if s1_df_ant > 0 else 1.0
+        pct_df = (factor_df - 1.0) * 100.0
+        st.caption(f"Factor automático DF: **{factor_df:.6f}** (**{pct_df:+.2f}%**)")
+
         with st.expander("Servicio Semi Rápido (SR - JN)", expanded=False):
             df_sr_in = st.data_editor(
                 pd.DataFrame({
@@ -343,6 +395,7 @@ def render():
             )
 
     if st.button("🚀 Calcular Grilla Tarifaria y Activar para Matcheo TTR", type="primary", width="stretch"):
+        cfg = st.session_state["cfg"]
         s_jn = df_jn_in["Tarifa Base ($)"].tolist()
         sr_jn = df_sr_in["Base SR ($)"].tolist()
         s_pba = df_pba_in["Base PBA ($)"].tolist()
@@ -358,23 +411,71 @@ def render():
             "JN": _generar_planilla_control_kp(term_jn, bkm_jn, int(dec_jn)),
             "PBA": _generar_planilla_control_kp(term_pba, bkm_pba, int(dec_pba)),
         }
-        b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, st.session_state["cfg"])
+        df_resumen_aumentos = pd.DataFrame([
+            {
+                "Periodo": cfg["MES_ETIQUETA"],
+                "Jurisdiccion": "JN",
+                "1SCN_Anterior": s1_jn_ant,
+                "1SCN_Actual": s1_jn_act,
+                "Factor": round(factor_jn, 6),
+                "%_Aumento": round(pct_jn, 2),
+                "Modo_KP": modo_kp_jn,
+                "Terminal_KP": term_jn,
+                "Base_Pasajero_km": bkm_jn,
+                "Boleto_Min_KM": km_jn,
+            },
+            {
+                "Periodo": cfg["MES_ETIQUETA"],
+                "Jurisdiccion": "PBA",
+                "1SCN_Anterior": s1_pba_ant,
+                "1SCN_Actual": s1_pba_act,
+                "Factor": round(factor_pba, 6),
+                "%_Aumento": round(pct_pba, 2),
+                "Modo_KP": modo_kp_pba,
+                "Terminal_KP": term_pba,
+                "Base_Pasajero_km": bkm_pba,
+                "Boleto_Min_KM": km_pba,
+            },
+            {
+                "Periodo": cfg["MES_ETIQUETA"],
+                "Jurisdiccion": "DF",
+                "1SCN_Anterior": s1_df_ant,
+                "1SCN_Actual": s1_df_act,
+                "Factor": round(factor_df, 6),
+                "%_Aumento": round(pct_df, 2),
+                "Modo_KP": "No aplica",
+                "Terminal_KP": 0.0,
+                "Base_Pasajero_km": 0.0,
+                "Boleto_Min_KM": 0.0,
+            },
+        ])
+
+        b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, df_resumen_aumentos, cfg)
 
         st.session_state["grillas_tarifas"] = grillas
         st.session_state["ctrl_kp"] = ctrl_kp
+        st.session_state["resumen_aumentos_m1"] = df_resumen_aumentos
         st.session_state["diccionarios_ttr"] = _construir_diccionarios_ttr(grillas)
         st.session_state["m1_excel_limpia"] = b_limpia
         st.session_state["m1_excel_161"] = b_161
         st.session_state["tarifas_calculadas"] = True
         st.success("✅ Tarifas calculadas y guardadas en memoria para el Módulo 3.")
+
     if st.session_state["tarifas_calculadas"]:
         grillas = st.session_state["grillas_tarifas"]
         ctrl_kp = st.session_state["ctrl_kp"]
         cfg = st.session_state["cfg"]
+        df_resumen = st.session_state.get("resumen_aumentos_m1")
 
-        # Si venía restaurado de checkpoint sin los bytes de descarga, se generan una sola vez
+        if df_resumen is not None:
+            st.divider()
+            st.markdown("#### 📈 Resumen de Aumentos y Parámetros KP (para histórico mensual)")
+            st.dataframe(df_resumen, width="stretch", hide_index=True)
+
         if "m1_excel_limpia" not in st.session_state or "m1_excel_161" not in st.session_state:
-            b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, cfg)
+            if df_resumen is None:
+                df_resumen = pd.DataFrame()
+            b_limpia, b_161 = _generar_excels_m1(grillas, ctrl_kp, df_resumen, cfg)
             st.session_state["m1_excel_limpia"] = b_limpia
             st.session_state["m1_excel_161"] = b_161
 
@@ -429,7 +530,7 @@ def render():
         st.divider()
         formato_exp = st.radio(
             "Formato de exportación Excel:",
-            ["Limpia (Grilla + Control KP)", "Histórico 161"],
+            ["Limpia (Resumen + Grilla + Control KP)", "Histórico 161"],
             horizontal=True,
             key="rad_fmt_exp_m1",
         )
