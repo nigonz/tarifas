@@ -470,7 +470,11 @@ def _guardar_checkpoint():
             for key in ["df_dggi_dom", "df_dggi_tar", "nom_gt", "nom_ts", "tarifas_ns"]:
                 df = st.session_state.get(key)
                 if df is not None and isinstance(df, pd.DataFrame):
-                    df.to_parquet(os.path.join(CACHE_DIR, f"{key}.parquet"), index=False)
+                    df_save = df.copy()
+                    # Convierte columnas object (mixtas número + texto, ej. 'LM622') a string
+                    for col in df_save.select_dtypes(include=["object"]).columns:
+                        df_save[col] = df_save[col].where(df_save[col].isna(), df_save[col].astype(str))
+                    df_save.to_parquet(os.path.join(CACHE_DIR, f"{key}.parquet"), index=False)
         return True
     except Exception as e:
         st.sidebar.error(f"Error al guardar checkpoint: {e}")
@@ -595,12 +599,12 @@ with st.sidebar:
     st.subheader("💾 Respaldo Local (Checkpoint)")
     c_save, c_load = st.columns(2)
     with c_save:
-        if st.button("Guardar M1/M2", width="stretch", disabled=not (st.session_state["tarifas_calculadas"] or st.session_state["bases_cargadas"])):
+        if st.button("Guardar", width="stretch", disabled=not (st.session_state["tarifas_calculadas"] or st.session_state["bases_cargadas"])):
             if _guardar_checkpoint():
                 st.success("Guardado")
     with c_load:
         hay_cache = os.path.exists(os.path.join(CACHE_DIR, "m1_state.pkl")) or os.path.exists(os.path.join(CACHE_DIR, "df_dggi_dom.parquet"))
-        if st.button("Cargar último", width="stretch", disabled=not hay_cache):
+        if st.button("Cargar", width="stretch", disabled=not hay_cache):
             if _cargar_checkpoint():
                 st.success("Restaurado")
                 st.rerun()
