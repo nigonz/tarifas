@@ -21,11 +21,14 @@ st.markdown(
 
     :root {
         --bg-canvas: #1A2223;
-        --bg-sidebar-top: #164B55;
-        --bg-sidebar-bottom: #0F333B;
+        --bg-sidebar-top: #1F6875;
+        --bg-sidebar-bottom: #144A54;
         --bg-surface: #232E30;
         --bg-surface-elevated: #283538;
         --bg-header-table: #141B1C;
+        --btn-bg: #1D4D52;
+        --btn-border: #327073;
+        --btn-hover: #0E7C6B;
         --border-subtle: #364648;
         --border-bevel: rgba(247, 244, 234, 0.08);
         --accent-primary: #0E7C6B;
@@ -74,11 +77,11 @@ st.markdown(
    /* ====== SIDEBAR AZUL PETRÓLEO MINERAL CON ELEVACIÓN Y FILO ILUMINADO ====== */
     [data-testid="stSidebar"] {
         background: linear-gradient(180deg, var(--bg-sidebar-top) 0%, var(--bg-sidebar-bottom) 100%) !important;
-        border-right: 1.5px solid rgba(200, 185, 160, 0.38) !important;
+        border-right: 1.5px solid rgba(200, 185, 160, 0.45) !important;
         box-shadow:
-            2px 0 18px rgba(200, 185, 160, 0.22),
-            12px 0 32px rgba(0, 0, 0, 0.45),
-            inset -1px 0 0 rgba(247, 244, 234, 0.16) !important;
+            2px 0 18px rgba(31, 104, 117, 0.25),
+            10px 0 28px rgba(0, 0, 0, 0.32),
+            inset -1px 0 0 rgba(247, 244, 234, 0.20) !important;
     }
 
     [data-testid="stSidebar"] h1,
