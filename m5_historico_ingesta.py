@@ -653,21 +653,68 @@ def render():
     st.divider()
     st.markdown("#### 🗄️ Períodos Cargados en el Histórico")
 
-    # --- SUBIR / RESTAURAR Y FUSIONAR HISTORICO (.parquet) ---
-    with st.expander("📤 Restaurar / Fusionar Histórico (.parquet)", expanded=False):
+      # --- SUBIR / RESTAURAR Y FUSIONAR HISTORICO (.parquet o .xlsx) ---
+    with st.expander("📤 Restaurar / Fusionar Histórico (.parquet o .xlsx)", expanded=False):
         st.caption(
             "Si se reinició Streamlit Cloud o querés recuperar meses anteriores guardados en tu PC, "
-            "subí tu `historico_ttr.parquet`: se fusiona con los períodos actuales sin duplicar meses."
+            "subí tu `historico_ttr.parquet` o un **Excel depurado limpio** (`.xlsx`): "
+            "se fusiona con los períodos actuales sin duplicar meses."
         )
-        up_parquet = st.file_uploader(
-            "Subir historico_ttr.parquet acumulado",
-            type=["parquet"],
-            key="m5_up_historico_parquet",
+        up_hist = st.file_uploader(
+            "Subir historico_ttr.parquet o Excel depurado (.xlsx)",
+            type=["parquet", "xlsx"],
+            key="m5_up_historico_file",
         )
-        if up_parquet is not None:
-            if st.button("🔄 Fusionar con el histórico actual", key="m5_btn_merge_parquet", width="stretch"):
+        if up_hist is not None:
+            es_excel_hist = up_hist.name.lower().endswith(".xlsx")
+            periodo_excel_manual = ""
+
+            if es_excel_hist:
+                periodo_excel_manual = st.text_input(
+                    "Período del Excel (AAAA-MM) — opcional si ya tiene columna `periodo`",
+                    placeholder="Ej.: 2026-10",
+                    key="m5_periodo_excel_restore",
+                ).strip()
+
+            if st.button("🔄 Fusionar con el histórico actual", key="m5_btn_merge_hist", width="stretch"):
                 try:
-                    df_subido = pd.read_parquet(up_parquet)
+                    if es_excel_hist:
+                        with st.spinner("Leyendo Excel depurado para restaurar..."):
+                            # Lee la primera hoja disponible (o Historico_TTR / Base si existe)
+                            xls_meta = pd.ExcelFile(up_hist)
+                            hoja_target = (
+                                "Historico_TTR"
+                                if "Historico_TTR" in xls_meta.sheet_names
+                                else ("Base" if "Base" in xls_meta.sheet_names else xls_meta.sheet_names[0])
+                            )
+                            df_subido = pd.read_excel(xls_meta, sheet_name=hoja_target)
+                            df_subido.columns = [str(c).strip() for c in df_subido.columns]
+
+                        if "periodo" not in df_subido.columns:
+                            periodos_det = _periodos_detectados_dataframe(df_subido)
+                            if periodo_excel_manual and _periodo_valido(periodo_excel_manual):
+                                df_subido, _ = _normalizar_dataframe(
+                                    df_subido, up_hist.name, periodo_excel_manual
+                                )
+                            elif len(periodos_det) == 1:
+                                df_subido, _ = _normalizar_dataframe(
+                                    df_subido, up_hist.name, periodos_det[0]
+                                )
+                            else:
+                                st.error(
+                                    "❌ El Excel no tiene columna `periodo` ni se pudo detectar uno único. "
+                                    "Completá el campo **Período (AAAA-MM)** arriba."
+                                )
+                                st.stop()
+                        else:
+                            # Si ya trae columna periodo, asegura metadatos mínimos si faltan
+                            if "fecha_de_carga" not in df_subido.columns:
+                                df_subido["fecha_de_carga"] = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                            if "nombre_de_archivo" not in df_subido.columns:
+                                df_subido["nombre_de_archivo"] = up_hist.name
+                    else:
+                        df_subido = pd.read_parquet(up_hist)
+
                     if "periodo" not in df_subido.columns:
                         st.error("❌ El archivo subido no tiene la columna `periodo`.")
                     else:
@@ -694,7 +741,7 @@ def render():
                         gc.collect()
                         st.rerun()
                 except Exception as e:
-                    st.error(f"❌ Error al leer o fusionar el `.parquet`: {e}")
+                    st.error(f"❌ Error al leer o fusionar el archivo: {e}")
 
     df_h = cargar_historico()
     if df_h.empty:
