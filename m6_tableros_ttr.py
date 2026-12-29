@@ -151,8 +151,8 @@ def render_grilla_donas_seccion(
 ):
     """
     Grilla de tortitas (donas): 1 por cada sección con usos > 0.
-    - Cada porción muestra la proporción de SGI / SGIKM / SGII dentro de esa sección.
-    - El centro indica qué % representa esa sección sobre el TOTAL GENERAL.
+    - Se muestran de a 2 columnas (ej: 1-2, 3-4, 5-6, 7-8).
+    - Si la cantidad es impar (ej: Sección 9), la última ocupa todo el ancho sola.
     """
     df = df_periodo.copy()
     df[col_usos] = pd.to_numeric(df[col_usos], errors="coerce").fillna(0)
@@ -182,72 +182,87 @@ def render_grilla_donas_seccion(
         "el centro indica qué **% del Total General** concentra la sección."
     )
 
+    def _crear_fig_dona(sec: str) -> go.Figure:
+        sub = agg[(agg[col_seccion] == sec) & (agg[col_usos] > 0)].copy()
+        usos_sec = float(sub[col_usos].sum())
+        pct_total_sec = (usos_sec / total_general) * 100.0
+        sub["pct_sobre_total"] = (sub[col_usos] / total_general) * 100.0
+        sub["pct_en_seccion"] = (sub[col_usos] / usos_sec) * 100.0
+
+        fig = go.Figure(
+            data=[
+                go.Pie(
+                    labels=sub[col_gt],
+                    values=sub[col_usos],
+                    hole=0.58,
+                    marker=dict(
+                        colors=[COLORES_GT.get(g, "#6C8082") for g in sub[col_gt]]
+                    ),
+                    textinfo="percent",
+                    textposition="inside",
+                    customdata=sub[["pct_sobre_total", "pct_en_seccion"]].to_numpy(),
+                    hovertemplate=(
+                        "<b>%{label}</b><br>"
+                        "Usos: %{value:,.0f}<br>"
+                        "% en Sección " + str(sec) + ": %{customdata[1]:.2f}%<br>"
+                        "% del Total General: %{customdata[0]:.2f}%"
+                        "<extra></extra>"
+                    ),
+                )
+            ]
+        )
+        fig.update_layout(
+            title=dict(
+                text=f"Sección {sec}",
+                x=0.5,
+                xanchor="center",
+                font=dict(size=15, color="#F7F4EA"),
+            ),
+            annotations=[
+                dict(
+                    text=f"<b>{pct_total_sec:.1f}%</b><br><span style='font-size:10px'>del total</span>",
+                    x=0.5,
+                    y=0.5,
+                    font=dict(size=13, color="#F7F4EA"),
+                    showarrow=False,
+                )
+            ],
+            showlegend=True,
+            legend=dict(
+                orientation="h",
+                yanchor="top",
+                y=-0.05,
+                xanchor="center",
+                x=0.5,
+            ),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            margin=dict(t=42, b=36, l=10, r=10),
+            height=300,
+        )
+        return fig
+
     secciones = tot_por_sec[col_seccion].tolist()
-    cols_por_fila = 3
 
-    for i in range(0, len(secciones), cols_por_fila):
-        cols = st.columns(cols_por_fila)
-        for j, sec in enumerate(secciones[i : i + cols_por_fila]):
-            sub = agg[(agg[col_seccion] == sec) & (agg[col_usos] > 0)].copy()
-            usos_sec = float(sub[col_usos].sum())
-            pct_total_sec = (usos_sec / total_general) * 100.0
-            sub["pct_sobre_total"] = (sub[col_usos] / total_general) * 100.0
-            sub["pct_en_seccion"] = (sub[col_usos] / usos_sec) * 100.0
-
-            fig = go.Figure(
-                data=[
-                    go.Pie(
-                        labels=sub[col_gt],
-                        values=sub[col_usos],
-                        hole=0.58,
-                        marker=dict(
-                            colors=[COLORES_GT.get(g, "#6C8082") for g in sub[col_gt]]
-                        ),
-                        textinfo="percent",
-                        textposition="inside",
-                        customdata=sub[["pct_sobre_total", "pct_en_seccion"]].to_numpy(),
-                        hovertemplate=(
-                            "<b>%{label}</b><br>"
-                            "Usos: %{value:,.0f}<br>"
-                            "% en Sección " + str(sec) + ": %{customdata[1]:.2f}%<br>"
-                            "% del Total General: %{customdata[0]:.2f}%"
-                            "<extra></extra>"
-                        ),
+    # De a 2 columnas; si la última queda sola (ej: Sección 9), ocupa todo el ancho
+    for i in range(0, len(secciones), 2):
+        par = secciones[i : i + 2]
+        if len(par) == 2:
+            cols = st.columns(2)
+            for j, sec in enumerate(par):
+                with cols[j]:
+                    st.plotly_chart(
+                        _crear_fig_dona(sec),
+                        use_container_width=True,
+                        key=f"m6_dona_{periodo_label}_{sec}",
                     )
-                ]
+        else:
+            sec = par[0]
+            st.plotly_chart(
+                _crear_fig_dona(sec),
+                use_container_width=True,
+                key=f"m6_dona_{periodo_label}_{sec}",
             )
-            fig.update_layout(
-                title=dict(
-                    text=f"Sección {sec}",
-                    x=0.5,
-                    xanchor="center",
-                    font=dict(size=15, color="#F7F4EA"),
-                ),
-                annotations=[
-                    dict(
-                        text=f"<b>{pct_total_sec:.1f}%</b><br><span style='font-size:10px'>del total</span>",
-                        x=0.5,
-                        y=0.5,
-                        font=dict(size=13, color="#F7F4EA"),
-                        showarrow=False,
-                    )
-                ],
-                showlegend=True,
-                legend=dict(
-                    orientation="h",
-                    yanchor="top",
-                    y=-0.05,
-                    xanchor="center",
-                    x=0.5,
-                ),
-                paper_bgcolor="rgba(0,0,0,0)",
-                plot_bgcolor="rgba(0,0,0,0)",
-                margin=dict(t=42, b=36, l=10, r=10),
-                height=300,
-            )
-            with cols[j]:
-                st.plotly_chart(fig, use_container_width=True)
-
 
 def render():
     st.subheader("6. Tableros TTR (Recaudación, Tarifas y Cuadros de Usos)")
