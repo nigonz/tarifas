@@ -111,14 +111,45 @@ def _df_a_parquet_bytes(df: pd.DataFrame) -> bytes:
     return buf.getvalue()
 
 
-def _df_a_excel_bytes_liviano(df: pd.DataFrame, sheet_name: str = "Base_Usos_Reca") -> bytes:
+import io
+import math
+import pandas as pd
+import xlsxwriter
+
+
+def _df_a_excel_bytes_liviano(df: pd.DataFrame, sheet_name: str = "Historico_TTR") -> bytes:
+    """
+    Exporta un DataFrame a Excel (.xlsx) usando xlsxwriter en constant_memory,
+    escribiendo fila por fila con tipos nativos de Python para evitar que
+    queden columnas vacías.
+    """
     buf = io.BytesIO()
-    with pd.ExcelWriter(
-        buf,
-        engine="xlsxwriter",
-        engine_kwargs={"options": {"constant_memory": True}},
-    ) as writer:
-        df.to_excel(writer, index=False, sheet_name=sheet_name)
+    workbook = xlsxwriter.Workbook(buf, {"in_memory": True, "constant_memory": True})
+    worksheet = workbook.add_worksheet(sheet_name[:31])
+
+    # Escribir encabezados (fila 0)
+    columnas = [str(c) for c in df.columns]
+    for col_idx, col_name in enumerate(columnas):
+        worksheet.write(0, col_idx, col_name)
+
+    # Escribir filas secuencialmente con valores nativos (itertuples es rápido y liviano)
+    for row_idx, row in enumerate(df.itertuples(index=False, name=None), start=1):
+        for col_idx, val in enumerate(row):
+            if val is None:
+                continue
+            # Evitar NaN / NaT / Inf que cortan o corrompen la escritura
+            if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+                continue
+            if pd.isna(val):
+                continue
+            # Convertir tipos numpy/pandas a nativos de Python
+            if hasattr(val, "item"):
+                val = val.item()
+            elif isinstance(val, (pd.Timestamp,)):
+                val = val.strftime("%Y-%m-%d %H:%M:%S")
+            worksheet.write(row_idx, col_idx, val)
+
+    workbook.close()
     return buf.getvalue()
 
 
