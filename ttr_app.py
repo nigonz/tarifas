@@ -288,9 +288,9 @@ st.markdown(
     [data-testid="stDownloadButton"] button,
     [data-testid="stFileUploader"] button {
         font-family: "Marcellus", serif !important;
-        background-color: var(--bg-surface-elevated) !important;
+        background-color: var(--btn-bg) !important;
         color: var(--text-main) !important;
-        border: 1px solid var(--border-subtle) !important;
+        border: 1px solid var(--btn-border) !important;
         border-radius: 10px !important;
         font-weight: 600 !important;
         box-shadow: var(--shadow-sm) !important;
@@ -303,8 +303,9 @@ st.markdown(
     }
 
     .stButton > button:hover,
+    [data-testid="stDownloadButton"] button:hover,
     [data-testid="stFileUploader"] button:hover {
-        background-color: var(--accent-primary) !important;
+        background-color: var(--btn-hover) !important;
         border-color: var(--accent-warm) !important;
         color: var(--text-main) !important;
         transform: translateY(-1px) !important;
