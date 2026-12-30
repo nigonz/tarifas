@@ -99,21 +99,39 @@ def _styler_ttr(df: pd.DataFrame):
     return estilizar_tabla(df).format(fmt_map)
 
 
-def _exportar_excel(df: pd.DataFrame, nombre: str):
+import io
+import math
+import pandas as pd
+import xlsxwriter
+
+
+def _exportar_excel(df: pd.DataFrame, sheet_name: str = "Datos") -> bytes:
+    """Exporta un DataFrame a Excel (.xlsx) usando xlsxwriter con constant_memory=True,
+    escribiendo celda por celda para evitar el bug de columnas en blanco."""
     buf = io.BytesIO()
-    with pd.ExcelWriter(
+    workbook = xlsxwriter.Workbook(
         buf,
-        engine="xlsxwriter",
-        engine_kwargs={"options": {"constant_memory": True}},
-    ) as writer:
-        df.to_excel(writer, index=False, sheet_name="Datos")
-    st.download_button(
-        label=f"⬇️ Exportar a Excel ({nombre})",
-        data=buf.getvalue(),
-        file_name=nombre,
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        width="stretch",
+        {"in_memory": True, "constant_memory": True, "nan_inf_to_errors": True},
     )
+    worksheet = workbook.add_worksheet(sheet_name[:31])
+
+    # Encabezados
+    cols = [str(c) for c in df.columns]
+    for col_idx, col_name in enumerate(cols):
+        worksheet.write(0, col_idx, col_name)
+
+    # Filas celda por celda (compatible con constant_memory=True)
+    for row_idx, row in enumerate(df.itertuples(index=False, name=None), start=1):
+        for col_idx, val in enumerate(row):
+            if val is None or pd.isna(val):
+                worksheet.write_blank(row_idx, col_idx, None)
+            elif isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+                worksheet.write_blank(row_idx, col_idx, None)
+            else:
+                worksheet.write(row_idx, col_idx, val)
+
+    workbook.close()
+    return buf.getvalue()
 
 
 def _construir_vista_tarifas(
